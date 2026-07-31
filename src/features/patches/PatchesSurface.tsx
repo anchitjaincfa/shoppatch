@@ -8,8 +8,8 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { SkeletonRegion, SkeletonText } from '@/components/ui/Skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { PageHeader } from '@/components/shell/PageHeader';
-import { WorkspaceProvider, useWorkspace } from '@/lib/workspace/provider';
-import type { WorkspaceContextValue } from '@/lib/workspace/contract';
+import { useWorkspace } from '@/lib/workspace/provider';
+import { WorkspaceBoundary } from '@/lib/workspace/boundary';
 import type {
   AuthoritativeProvenance,
   ClusterId,
@@ -39,27 +39,15 @@ const EYEBROW = (
 );
 
 /**
- * The provider is mounted here when nothing above has mounted one, so this surface works
- * whichever way the route tree ends up composed. `useWorkspace` throws outside a provider by
- * design; catching that is how we ask "is one already here?" without a second context.
- * The answer is structural and cannot change between renders, so the hook order is stable.
+ * `WorkspaceBoundary` is a no-op under `(workspace)/layout.tsx`, which already provides the
+ * workspace; it only mounts one if this surface is ever rendered outside that tree. Two
+ * providers would mean two engines bootstrapping the same IndexedDB database at once.
  */
-function useOptionalWorkspace(): WorkspaceContextValue | null {
-  try {
-    // eslint-disable-next-line react-hooks/rules-of-hooks
-    return useWorkspace();
-  } catch {
-    return null;
-  }
-}
-
 export function PatchesSurface() {
-  const existing = useOptionalWorkspace();
-  if (existing) return <PatchesWorkspace />;
   return (
-    <WorkspaceProvider>
+    <WorkspaceBoundary>
       <PatchesWorkspace />
-    </WorkspaceProvider>
+    </WorkspaceBoundary>
   );
 }
 

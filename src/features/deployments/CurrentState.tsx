@@ -20,7 +20,10 @@ import { formatBps, formatRelativeTime, formatTimestamp } from '@/lib/workspace/
 import { Badge } from '@/components/ui/Badge';
 import { KeyValueList } from '@/components/shell/KeyValueList';
 import { SectionCard } from '@/components/shell/SectionCard';
-import { CommandBadge, HashChip, PostureBadge, postureSentence } from './atoms';
+// No posture badge in this card's header slot: the posture is already stated in the page
+// header and spelled out in the sentence below, and a shrink-0 badge in the header truncates
+// the card title at 320px.
+import { CommandBadge, HashChip, postureSentence } from './atoms';
 import {
   actorName,
   candidateVersionId,
@@ -57,7 +60,6 @@ export function CurrentState({
       description="The primary pointer, the posture and the generation. Everything else on this page is history or intent."
       provenance="executed"
       provenanceDetail="Read from the deployment record in this browser's workspace store."
-      actions={<PostureBadge posture={deployment.posture} />}
     >
       <div className="flex flex-col gap-5">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">

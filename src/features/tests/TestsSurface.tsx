@@ -9,8 +9,8 @@ import { Select } from '@/components/ui/Select';
 import { SkeletonRegion, SkeletonText } from '@/components/ui/Skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { PageHeader } from '@/components/shell/PageHeader';
-import { WorkspaceProvider, useWorkspace } from '@/lib/workspace/provider';
-import type { WorkspaceContextValue } from '@/lib/workspace/contract';
+import { useWorkspace } from '@/lib/workspace/provider';
+import { WorkspaceBoundary } from '@/lib/workspace/boundary';
 import type { EvalRun, EvalSuiteVersion } from '@/core/types';
 import { RunComparison, NoRuns } from './RunComparison';
 import { RunHistory } from './RunHistory';
@@ -27,27 +27,14 @@ const EYEBROW = (
 );
 
 /**
- * Mounts the provider only if nothing above already has, so this surface works whichever way
- * the route tree ends up composed. `useWorkspace` throws outside a provider by design;
- * catching that is how we ask "is one already here?". Provider presence is structural, so
- * the branch is constant for the lifetime of the tree and the hook order never changes.
+ * `WorkspaceBoundary` is a no-op under `(workspace)/layout.tsx`, which already provides the
+ * workspace; it only mounts one if this surface is ever rendered outside that tree.
  */
-function useOptionalWorkspace(): WorkspaceContextValue | null {
-  try {
-    // eslint-disable-next-line react-hooks/rules-of-hooks
-    return useWorkspace();
-  } catch {
-    return null;
-  }
-}
-
 export function TestsSurface() {
-  const existing = useOptionalWorkspace();
-  if (existing) return <TestsWorkspace />;
   return (
-    <WorkspaceProvider>
+    <WorkspaceBoundary>
       <TestsWorkspace />
-    </WorkspaceProvider>
+    </WorkspaceBoundary>
   );
 }
 
@@ -112,7 +99,9 @@ function TestsWorkspace() {
         meta={
           <>
             <Badge variant="outline">{scenarioCount} scenarios in the frozen suite</Badge>
-            <Badge variant="outline">{data.evalRuns.length} runs recorded</Badge>
+            <Badge variant="outline">
+              {data.evalRuns.length} run{data.evalRuns.length === 1 ? '' : 's'} recorded
+            </Badge>
             {selectedRun ? (
               <Badge variant={regressions > 0 ? 'danger' : 'ok'}>
                 {regressions > 0
@@ -127,7 +116,10 @@ function TestsWorkspace() {
       <div className="flex flex-col gap-5">
         <TheGate />
 
-        {regressions > 0 && selectedRun ? (
+        {/* Suppressed on the results tab, where the run's own gate statement says it in full
+            detail immediately below — repeating a blocking message verbatim reads as a
+            template, and a template is easier to stop reading. */}
+        {regressions > 0 && selectedRun && tab !== 'results' ? (
           <div
             role="alert"
             className="flex flex-col gap-2 rounded-xl border-2 border-danger bg-danger-soft px-4 py-3.5 sm:px-5"
@@ -142,13 +134,11 @@ function TestsWorkspace() {
               the version. <span className="font-semibold text-ink">There is no override</span> —
               not a role, not a flag, not a force option.
             </p>
-            {tab !== 'results' ? (
-              <p className="pl-[1.9rem]">
-                <Button size="sm" variant="secondary" onClick={() => setTab('results')}>
-                  See exactly what broke
-                </Button>
-              </p>
-            ) : null}
+            <p className="pl-[1.9rem]">
+              <Button size="sm" variant="secondary" onClick={() => setTab('results')}>
+                See exactly what broke
+              </Button>
+            </p>
           </div>
         ) : null}
 

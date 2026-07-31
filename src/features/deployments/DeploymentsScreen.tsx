@@ -132,7 +132,7 @@ function DeploymentsWorkspace() {
           onPendingRollbackChange={setPendingRollback}
         />
 
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,27rem)_minmax(0,1fr)]">
           <VersionTimeline
             nodes={lineage}
             now={now}
@@ -175,7 +175,7 @@ function LoadingShape() {
     <div className="flex flex-col gap-5" aria-hidden="true">
       <Skeleton shape="block" className="h-64 w-full rounded-xl" />
       <Skeleton shape="block" className="h-40 w-full rounded-xl" />
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,27rem)_minmax(0,1fr)]">
         <Skeleton shape="block" className="h-80 w-full rounded-xl" />
         <Skeleton shape="block" className="h-80 w-full rounded-xl" />
       </div>
