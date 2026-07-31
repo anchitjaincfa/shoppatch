@@ -16,14 +16,42 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(sortValue(value));
 }
 
-function sortValue(value: unknown): unknown {
+/**
+ * Rejected rather than silently coerced. `JSON.stringify` turns `undefined`, `NaN` and
+ * the infinities inside an array into `null`, which would make `[undefined]` and `[null]`
+ * hash identically — a content-addressing scheme cannot afford collisions it could have
+ * refused. Symbols and functions are dropped by JSON for the same class of reason.
+ */
+function rejectUnsupported(value: unknown, path: string): void {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new TypeError(`canonicalJson: non-finite number at ${path}`);
+  }
+  if (typeof value === 'bigint' || typeof value === 'symbol' || typeof value === 'function') {
+    throw new TypeError(`canonicalJson: unsupported ${typeof value} at ${path}`);
+  }
+}
+
+function sortValue(value: unknown, path = '$'): unknown {
+  rejectUnsupported(value, path);
+  // NFC so that canonically equivalent Unicode hashes identically — otherwise the same
+  // merchant-visible string typed on two platforms would produce two different hashes.
+  if (typeof value === 'string') return value.normalize('NFC');
   if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(sortValue);
+
+  if (Array.isArray(value)) {
+    return value.map((v, i) => {
+      if (v === undefined) {
+        throw new TypeError(`canonicalJson: undefined array element at ${path}[${i}]`);
+      }
+      return sortValue(v, `${path}[${i}]`);
+    });
+  }
+
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const out: Record<string, unknown> = {};
-  for (const [k, v] of entries) out[k] = sortValue(v);
+  for (const [k, v] of entries) out[k] = sortValue(v, `${path}.${k}`);
   return out;
 }
 

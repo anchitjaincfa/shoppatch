@@ -237,45 +237,16 @@ export const KB_ARTICLES: KbArticle[] = [
     },
     createdAt: at(46, 13, 10),
   },
-  {
-    id: ARTICLE_IDS.productRecommendation,
-    workspaceId: WORKSPACE_ID,
-    title: 'Recommend a pair (rendered from the catalog)',
-    topic: 'recommendation',
-    keywords: [
-      'recommend',
-      'suggestion',
-      'which shoe',
-      'what should i buy',
-      'best for',
-      'looking for',
-      'need shoes',
-      'new pair',
-    ],
-    templateId: TEMPLATE_IDS.productRecommendation,
-    factBindings: {},
-    createdAt: at(44, 11, 5),
-  },
-  {
-    id: ARTICLE_IDS.outOfStockAlternative,
-    workspaceId: WORKSPACE_ID,
-    title: 'Sold out — offer the closest in-stock pair',
-    topic: 'stock',
-    keywords: [
-      'out of stock',
-      'sold out',
-      'in stock',
-      'availability',
-      'available',
-      'restock',
-      'back in stock',
-      'any left',
-      'do you have',
-    ],
-    templateId: TEMPLATE_IDS.outOfStockAlternative,
-    factBindings: {},
-    createdAt: at(44, 11, 12),
-  },
+  // ★ TUNING NOTE (bootstrap calibration). There is deliberately NO KbArticle bound to
+  //   tpl.product_recommendation or tpl.out_of_stock_alternative.
+  //
+  //   Those two templates declare PRODUCT slots and no fact slots. Retrieval branch (e) of the
+  //   decision policy renders a retrieved article's template with an EMPTY product map — it has
+  //   no product in hand, because branch (e) is the policy-answer path — so an article bound to
+  //   a product template is a guaranteed RuntimeManifestError the first time a shopper says
+  //   "do you have the meridian 7". Product answers are produced by branch (d), which reaches
+  //   these templates by TOPIC ('recommendation' / 'stock', see PRODUCT_TEMPLATE_TOPICS) and
+  //   binds the slots to a real ProductSnapshot. The templates therefore stay; the articles go.
 ];
 
 export const ARTICLE_BY_ID: ReadonlyMap<ArticleId, KbArticle> = new Map(

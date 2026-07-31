@@ -67,7 +67,17 @@ export type FactKey = Brand<string, 'FactKey'>;
 export type SlotName = Brand<string, 'SlotName'>;
 /** Named slot inside an ArticleTemplate that a fact binds into. */
 export type TemplateSlot = Brand<string, 'TemplateSlot'>;
-/** sha256 over canonical JSON (see core/hash.ts). Scope is named per field. */
+/**
+ * Content-addressing checksum over canonical JSON (see core/hash.ts). Scope is named per
+ * field — `manifestHash`, `behaviorHash`, `valueHash`, `summaryHash` each hash a different
+ * projection, and each call site says which.
+ *
+ * NOT a cryptographic hash and never used as one: it authenticates nothing, signs nothing,
+ * and guards no secret. It exists to detect drift — "is this the same content I compiled
+ * against?" — in a single-tenant corpus. Integrity against a motivated attacker comes from
+ * the store comparing embedded snapshots against the authoritative ledger row, not from
+ * hash strength.
+ */
 export type ContentHash = Brand<string, 'ContentHash'>;
 export type ActorId = Brand<string, 'ActorId'>;
 export type IdempotencyKey = Brand<string, 'IdempotencyKey'>;
