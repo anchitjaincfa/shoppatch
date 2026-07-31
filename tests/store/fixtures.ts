@@ -1,0 +1,495 @@
+/**
+ * Minimal literal fixtures for the store conformance suite.
+ *
+ * Deliberately independent of src/core/seed and src/core/runtime: the store suite must be
+ * able to fail on its own, and must not start passing or failing because someone else's
+ * corpus changed. Everything here is the smallest well-typed value that satisfies the
+ * frozen contracts.
+ */
+
+import { ENGINE } from '@/core/engine-version';
+import { canonicalHash } from '@/core/hash';
+import {
+  actorId,
+  analysisRunId,
+  botId,
+  clusterId,
+  conversationId,
+  evalRunId,
+  factId,
+  factKey,
+  gapId,
+  idempotencyKey,
+  iso,
+  patchId,
+  scenarioId,
+  suiteId,
+  suiteVersionId,
+  templateId,
+  templateSlot,
+  versionId,
+  workspaceId,
+} from '@/core/ids';
+import type {
+  Actor,
+  AnalysisRun,
+  AuthoritativeProvenance,
+  Bot,
+  BrainManifest,
+  BrainVersion,
+  ContentHash,
+  Conversation,
+  DecisionFrame,
+  EvalRun,
+  EvalSummary,
+  FactKey,
+  FactSnapshot,
+  FactValue,
+  GapCluster,
+  GapId,
+  Iso8601,
+  Patch,
+  PatchApproval,
+  PolicyFact,
+  ReasonCode,
+  RuntimeSnapshotRef,
+  ScenarioId,
+  SlotName,
+  StoreContext,
+  TemplateSlot,
+  VersionId,
+} from '@/core/types';
+import type { StoreSeed } from '@/store/semantics';
+
+// ── clock ────────────────────────────────────────────────────────────────────
+
+const EPOCH = Date.parse('2026-01-01T00:00:00.000Z');
+
+/** Fixture timestamps, `seconds` after a fixed epoch, so ordering assertions are exact. */
+export function at(seconds: number): Iso8601 {
+  return iso(new Date(EPOCH + seconds * 1000).toISOString());
+}
+
+/**
+ * Store clock: advances 1s per call and starts well after every fixture timestamp, so
+ * store-assigned createdAt values always sort after caller-supplied ones.
+ */
+export function testClock(): () => number {
+  let t = EPOCH + 1_000_000_000;
+  return () => {
+    const value = t;
+    t += 1000;
+    return value;
+  };
+}
+
+// ── tenancy ──────────────────────────────────────────────────────────────────
+
+export const WORKSPACE_ID = workspaceId('ws_demo');
+export const BOT_ID = botId('bot_demo');
+export const SEED_VERSION_ID = versionId('ver_seed');
+
+export const ACTOR: Actor = {
+  id: actorId('act_owner'),
+  displayName: 'Reference Owner',
+  role: 'agency_owner',
+};
+
+export const CONTEXT: StoreContext = {
+  workspaceId: WORKSPACE_ID,
+  botId: BOT_ID,
+  actor: ACTOR,
+};
+
+export const ATTESTATION: AuthoritativeProvenance = {
+  kind: 'merchant_attestation',
+  attestedBy: ACTOR.id,
+  attestedAt: at(0),
+  note: 'reference fixture',
+};
+
+// ── manifests & versions ─────────────────────────────────────────────────────
+
+export function makeManifest(facts: FactSnapshot[] = []): BrainManifest {
+  return {
+    templates: [],
+    copy: [],
+    articles: [],
+    facts,
+    products: [],
+    playbooks: [],
+    guardrails: [],
+    retrieval: { answerThreshold: 0.5, ambiguityMargin: 0.1, k1: 1.2, b: 0.75 },
+    engine: ENGINE,
+  };
+}
+
+export function makeVersion(input: {
+  id: string;
+  parentVersionId?: VersionId | null;
+  label?: string;
+  manifest?: BrainManifest;
+  compiledFromPatch?: BrainVersion['compiledFromPatch'];
+  createdAt?: Iso8601;
+  /** Set to break the manifestHash on purpose. */
+  manifestHash?: ContentHash;
+}): BrainVersion {
+  const manifest = input.manifest ?? makeManifest();
+  return {
+    id: versionId(input.id),
+    workspaceId: WORKSPACE_ID,
+    botId: BOT_ID,
+    parentVersionId: input.parentVersionId ?? null,
+    label: input.label ?? input.id,
+    manifest,
+    manifestHash: input.manifestHash ?? canonicalHash(manifest),
+    compiledFromPatch: input.compiledFromPatch ?? null,
+    note: '',
+    createdAt: input.createdAt ?? at(0),
+    createdBy: ACTOR.id,
+  };
+}
+
+export const SEED_VERSION = makeVersion({ id: 'ver_seed', label: 'seed', createdAt: at(0) });
+
+export const WORKSPACE = {
+  id: WORKSPACE_ID,
+  agencyId: 'agency_demo',
+  name: 'Reference Workspace',
+  slug: 'reference',
+  dataOrigin: 'scenario_seed',
+  createdAt: at(0),
+} as const;
+
+export const BOT: Bot = {
+  id: BOT_ID,
+  workspaceId: WORKSPACE_ID,
+  name: 'Reference Bot',
+  runtimeType: 'shoppatch_deterministic',
+  createdAt: at(0),
+};
+
+export function makeSeed(): StoreSeed {
+  return { workspace: { ...WORKSPACE }, bot: { ...BOT }, primaryVersion: SEED_VERSION };
+}
+
+// ── facts ────────────────────────────────────────────────────────────────────
+
+type ApprovedFact = Extract<PolicyFact, { status: 'approved' | 'superseded' }>;
+
+export function makeApprovedFact(input: {
+  key: string;
+  revision: number;
+  value?: FactValue;
+  status?: 'approved' | 'superseded';
+  effectiveFrom?: Iso8601;
+  effectiveTo?: Iso8601 | null;
+  createdAt?: Iso8601;
+  id?: string;
+}): ApprovedFact {
+  const value: FactValue = input.value ?? { type: 'window', days: 30 };
+  return {
+    status: input.status ?? 'approved',
+    id: factId(input.id ?? `fact_${input.key}_${input.revision}`),
+    workspaceId: WORKSPACE_ID,
+    key: factKey(input.key),
+    revision: input.revision,
+    value,
+    provenance: ATTESTATION,
+    valueHash: canonicalHash(value),
+    effectiveFrom: input.effectiveFrom ?? at(0),
+    effectiveTo: input.effectiveTo ?? null,
+    createdAt: input.createdAt ?? at(0),
+    createdBy: ACTOR.id,
+  };
+}
+
+export function makeUnapprovedFact(input: {
+  key: string;
+  revision: number;
+  status: 'draft' | 'revoked';
+  value?: FactValue;
+  effectiveFrom?: Iso8601;
+  effectiveTo?: Iso8601 | null;
+  createdAt?: Iso8601;
+}): PolicyFact {
+  const value: FactValue = input.value ?? { type: 'window', days: 30 };
+  return {
+    status: input.status,
+    id: factId(`fact_${input.key}_${input.revision}`),
+    workspaceId: WORKSPACE_ID,
+    key: factKey(input.key),
+    revision: input.revision,
+    value,
+    provenance: ATTESTATION,
+    valueHash: canonicalHash(value),
+    effectiveFrom: input.effectiveFrom ?? at(0),
+    effectiveTo: input.effectiveTo ?? null,
+    createdAt: input.createdAt ?? at(0),
+    createdBy: ACTOR.id,
+  };
+}
+
+export function snapshotOf(fact: ApprovedFact): FactSnapshot {
+  return {
+    factId: fact.id,
+    key: fact.key,
+    revision: fact.revision,
+    value: fact.value,
+    valueHash: fact.valueHash,
+    provenance: fact.provenance,
+  };
+}
+
+// ── conversations & frames ───────────────────────────────────────────────────
+
+export function makeConversation(input: {
+  id: string;
+  assignedVersionId?: VersionId;
+  startedAt?: Iso8601;
+}): Conversation {
+  return {
+    id: conversationId(input.id),
+    workspaceId: WORKSPACE_ID,
+    botId: BOT_ID,
+    externalId: input.id,
+    source: 'demo_playground',
+    dataOrigin: 'scenario_seed',
+    assignedVersionId: input.assignedVersionId ?? SEED_VERSION_ID,
+    startedAt: input.startedAt ?? at(0),
+    endedAt: null,
+  };
+}
+
+export function makeSnapshotRef(over: Partial<RuntimeSnapshotRef> = {}): RuntimeSnapshotRef {
+  return {
+    versionId: SEED_VERSION_ID,
+    manifestHash: SEED_VERSION.manifestHash,
+    overlayGeneration: 0,
+    ...over,
+  };
+}
+
+export function makeFrame(over: Partial<DecisionFrame> = {}): DecisionFrame {
+  return {
+    intent: 'policy_question',
+    playbookId: null,
+    objections: [],
+    requiredSlots: [],
+    slotsBefore: {} as Record<SlotName, string>,
+    slotUpdates: [],
+    slotsAfter: {} as Record<SlotName, string>,
+    missingSlots: [],
+    outcome: 'respond',
+    reasonCode: 'answered_from_article' as ReasonCode,
+    retrieval: {
+      candidates: [],
+      topScore: 0.9,
+      secondScore: null,
+      threshold: 0.5,
+      selectedArticleId: null,
+      factResolutions: [],
+    },
+    productCandidates: [],
+    actions: [],
+    acts: [],
+    askedSlot: null,
+    escalationTriggerId: null,
+    firedGuardrail: null,
+    segments: [],
+    renderedText: 'reference answer',
+    engine: ENGINE,
+    engineMode: 'deterministic',
+    ...over,
+  };
+}
+
+// ── gaps & analysis ──────────────────────────────────────────────────────────
+
+export function makeAnalysisRun(input: {
+  id: string;
+  includedGapIds?: GapId[];
+  createdAt?: Iso8601;
+}): AnalysisRun {
+  return {
+    id: analysisRunId(input.id),
+    workspaceId: WORKSPACE_ID,
+    botId: BOT_ID,
+    includedGapIds: input.includedGapIds ?? [],
+    algorithmVersion: 'cluster-1.0.0',
+    configHash: canonicalHash({ algorithm: 'cluster-1.0.0' }),
+    createdAt: input.createdAt ?? at(0),
+  };
+}
+
+export function makeCluster(input: {
+  id: string;
+  analysisRunId: string;
+  memberGapIds?: GapId[];
+  status?: GapCluster['status'];
+}): GapCluster {
+  return {
+    id: clusterId(input.id),
+    workspaceId: WORKSPACE_ID,
+    analysisRunId: analysisRunId(input.analysisRunId),
+    label: 'international shipping',
+    topTerms: ['ship', 'international'],
+    memberGapIds: input.memberGapIds ?? [gapId('gap_a'), gapId('gap_b')],
+    exemplarQuestions: ['do you ship to canada?'],
+    suggestedFactKeys: [factKey('shipping.international')],
+    status: input.status ?? 'open',
+  };
+}
+
+// ── patches, approvals, eval runs ────────────────────────────────────────────
+
+export function makePatch(input: {
+  id: string;
+  clusterId: string;
+  baseVersionId: VersionId;
+  observedGeneration?: number;
+  factKeys?: string[];
+  title?: string;
+  createdAt?: Iso8601;
+}): Patch {
+  const keys = (input.factKeys ?? ['shipping.international']).map(factKey);
+  const bindings: Record<TemplateSlot, FactKey> = {};
+  keys.forEach((k, i) => {
+    bindings[templateSlot(`slot_${i}`)] = k;
+  });
+  return {
+    id: patchId(input.id),
+    workspaceId: WORKSPACE_ID,
+    botId: BOT_ID,
+    clusterId: clusterId(input.clusterId),
+    baseVersionId: input.baseVersionId,
+    observedGeneration: input.observedGeneration ?? 0,
+    candidateVersionId: null,
+    status: 'draft',
+    revision: 0,
+    proposedArticle: {
+      title: input.title ?? 'International shipping',
+      topic: 'shipping',
+      keywords: ['shipping', 'international'],
+      templateId: templateId('tpl_policy'),
+      factBindings: bindings,
+    },
+    factInputs: keys.map((key) => ({
+      status: 'provided' as const,
+      key,
+      value: { type: 'boolean' as const, value: true },
+      provenance: ATTESTATION,
+    })),
+    evidence: [],
+    // Recomputed by the store; a placeholder here proves the store derives it.
+    behaviorHash: canonicalHash('placeholder'),
+    approvedEvalRunId: null,
+    createdAt: input.createdAt ?? at(0),
+    createdBy: ACTOR.id,
+  };
+}
+
+export function makeEvalSummary(regressed: ScenarioId[] = []): EvalSummary {
+  return {
+    totalScenarios: 3,
+    basePassCount: 2,
+    candidatePassCount: regressed.length > 0 ? 2 : 3,
+    fixedScenarioIds: [scenarioId('scn_gap')],
+    regressedScenarioIds: regressed,
+    unchangedPassScenarioIds: [scenarioId('scn_stable')],
+    unchangedFailScenarioIds: [],
+  };
+}
+
+export function makeEvalRun(input: {
+  id: string;
+  patchId: string;
+  patchRevision: number;
+  base: RuntimeSnapshotRef;
+  candidate: RuntimeSnapshotRef;
+  regressed?: ScenarioId[];
+  createdAt?: Iso8601;
+}): EvalRun {
+  const summary = makeEvalSummary(input.regressed ?? []);
+  return {
+    id: evalRunId(input.id),
+    workspaceId: WORKSPACE_ID,
+    botId: BOT_ID,
+    patchId: patchId(input.patchId),
+    patchRevision: input.patchRevision,
+    base: input.base,
+    candidate: input.candidate,
+    suiteVersionId: suiteVersionId('sv_1'),
+    suiteContentHash: canonicalHash({ suite: 'sv_1' }),
+    engine: ENGINE,
+    results: [],
+    summary,
+    summaryHash: canonicalHash(summary),
+    createdAt: input.createdAt ?? at(0),
+  };
+}
+
+export function makeApproval(input: {
+  id: string;
+  patchId: string;
+  patchRevision: number;
+  behaviorHash: ContentHash;
+  candidateVersionId: VersionId;
+  candidateManifestHash: ContentHash;
+  evalRunId: string;
+  evalSummaryHash: ContentHash;
+  decision?: PatchApproval['decision'];
+  createdAt?: Iso8601;
+}): PatchApproval {
+  return {
+    id: input.id,
+    workspaceId: WORKSPACE_ID,
+    patchId: patchId(input.patchId),
+    patchRevision: input.patchRevision,
+    behaviorHash: input.behaviorHash,
+    candidateVersionId: input.candidateVersionId,
+    candidateManifestHash: input.candidateManifestHash,
+    evalRunId: evalRunId(input.evalRunId),
+    evalSummaryHash: input.evalSummaryHash,
+    decision: input.decision ?? 'approved',
+    actor: ACTOR.id,
+    comment: 'looks right',
+    createdAt: input.createdAt ?? at(0),
+  };
+}
+
+export function makeSuiteVersion(input: { id: string; suiteId: string; revision?: number }) {
+  const scenarios = [
+    {
+      id: scenarioId('scn_stable'),
+      name: 'stable',
+      playbookId: null,
+      shopperUtterances: ['do you ship to canada?'],
+      initialSlots: {} as Record<SlotName, string>,
+      assertions: [],
+      origin: 'seed' as const,
+    },
+  ];
+  return {
+    id: suiteVersionId(input.id),
+    suiteId: suiteId(input.suiteId),
+    workspaceId: WORKSPACE_ID,
+    revision: input.revision ?? 1,
+    scenarios,
+    contentHash: canonicalHash(scenarios),
+    createdAt: at(0),
+  };
+}
+
+// ── misc ─────────────────────────────────────────────────────────────────────
+
+let keyCounter = 0;
+/** Unique idempotency key — replay tests supply their own key explicitly. */
+export function freshKey(prefix = 'idem') {
+  keyCounter += 1;
+  return idempotencyKey(`${prefix}_${keyCounter}`);
+}
+
+export function key(name: string) {
+  return idempotencyKey(name);
+}

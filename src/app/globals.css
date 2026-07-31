@@ -82,6 +82,10 @@
   --shadow-md: 0 2px 4px rgb(23 23 26 / 0.05), 0 8px 20px -6px rgb(23 23 26 / 0.12);
   --shadow-lg: 0 4px 8px rgb(23 23 26 / 0.06), 0 24px 48px -12px rgb(23 23 26 / 0.2);
   --scrim: rgb(23 23 26 / 0.42);
+
+  /* theme-conditional display */
+  --display-light: inline-block;
+  --display-dark: none;
 }
 
 /* Dark values, shared by the media-query default and the explicit override. */
@@ -144,6 +148,9 @@
     --shadow-md: 0 2px 4px rgb(0 0 0 / 0.3), 0 8px 20px -6px rgb(0 0 0 / 0.55);
     --shadow-lg: 0 4px 8px rgb(0 0 0 / 0.35), 0 24px 48px -12px rgb(0 0 0 / 0.7);
     --scrim: rgb(4 5 7 / 0.66);
+
+    --display-light: none;
+    --display-dark: inline-block;
   }
 }
 
@@ -206,10 +213,16 @@
   --shadow-md: 0 2px 4px rgb(0 0 0 / 0.3), 0 8px 20px -6px rgb(0 0 0 / 0.55);
   --shadow-lg: 0 4px 8px rgb(0 0 0 / 0.35), 0 24px 48px -12px rgb(0 0 0 / 0.7);
   --scrim: rgb(4 5 7 / 0.66);
+
+  --display-light: none;
+  --display-dark: inline-block;
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
+
+  --display-light: inline-block;
+  --display-dark: none;
 }
 
 /* ─────────────────────────── Tailwind theme bridge ─────────────────────── */
@@ -417,6 +430,17 @@
 }
 
 @layer utilities {
+  /* Theme-conditional display, driven by the same variables as the palette —
+     so it is correct under prefers-color-scheme AND under the data-theme
+     override, with no JavaScript and therefore no hydration mismatch. */
+  .only-light {
+    display: var(--display-light);
+  }
+
+  .only-dark {
+    display: var(--display-dark);
+  }
+
   .scrollbar-thin {
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;
