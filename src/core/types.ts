@@ -241,7 +241,14 @@ export interface FactRef {
   valueHash: ContentHash;
 }
 
-/** Fully resolved and embedded in an immutable BrainVersion. The runtime reads only this. */
+/**
+ * Fully resolved and embedded in an immutable BrainVersion. The runtime reads only this.
+ *
+ * HASH SCOPE (normative): `valueHash === canonicalHash(value)`. Exactly the value, nothing
+ * else — not the id, revision or provenance, so the same authorized value hashes identically
+ * wherever it appears. Every producer and every verifier must use this scope; a hedge that
+ * accepts several candidate scopes makes the weakest one load-bearing.
+ */
 export interface FactSnapshot {
   factId: FactId;
   key: FactKey;
@@ -267,7 +274,15 @@ export interface PolicyTask {
 
 // ═══════════════════════════ catalog ═══════════════════════════
 
-/** Price and stock are mutable commerce claims, so they are revisioned and pinned. */
+/**
+ * Price and stock are mutable commerce claims, so they are revisioned and pinned.
+ *
+ * HASH SCOPE (normative): `contentHash === canonicalHash({id, sku, title, keywords,
+ * attributes, priceCents, currency, stockQty, revision})` — every field except the hash
+ * itself. Verify it before matching or rendering: without that check a price, stock
+ * quantity, title or SKU can change under an unchanged revision and still reach a shopper,
+ * which is precisely the drift the fact path already refuses.
+ */
 export interface ProductSnapshot {
   id: ProductId;
   sku: string;
@@ -799,6 +814,13 @@ export type Assertion =
   | { kind: 'must_mention_all'; values: string[] }
   | { kind: 'must_not_contain'; values: string[] }
   | { kind: 'must_have_outcome'; outcome: Outcome }
+  /**
+   * Pins WHY, not just what. `must_have_outcome('abstain')` cannot tell
+   * `below_threshold` from `fact_revoked` from `missing_required_fact` — but the reason
+   * code is the honest signal the entire gap pipeline is built on, and "it abstained" for
+   * an unintended reason is a different product than the one we claim to ship.
+   */
+  | { kind: 'must_have_reason_code'; reasonCode: ReasonCode }
   | { kind: 'must_perform_act'; act: Act }
   | { kind: 'must_not_perform_act'; act: Act }
   | { kind: 'must_ask_slot'; slot: SlotName }

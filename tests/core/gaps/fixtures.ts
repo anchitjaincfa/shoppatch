@@ -22,14 +22,22 @@ export const WS = workspaceId('ws_northwind');
 export const BOT = botId('bot_northwind');
 export const VERSION = versionId('ver_0001');
 
-let counter = 0;
-
 /** `at(3, 14, 5)` → 3 days before 2026-07-30T00:00:00Z, 14:05 UTC. Pure arithmetic. */
 const DAY0_MS = Date.UTC(2026, 6, 30, 0, 0, 0, 0);
 export function at(daysAgo: number, hour = 12, minute = 0) {
   return iso(
     new Date(DAY0_MS - daysAgo * 86_400_000 + hour * 3_600_000 + minute * 60_000).toISOString()
   );
+}
+
+/**
+ * The default timestamp is a pure function of the id — never a counter, because a counter would
+ * make a fixture's timestamp depend on how many other fixtures were built first.
+ */
+function defaultCreatedAt(id: string) {
+  let sum = 0;
+  for (let i = 0; i < id.length; i++) sum += id.charCodeAt(i);
+  return at(1 + (sum % 28), 9, 0);
 }
 
 export function makeGap(input: {
@@ -39,7 +47,6 @@ export function makeGap(input: {
   createdAt?: ReturnType<typeof iso>;
   topScore?: number | null;
 }): GapEvent {
-  counter += 1;
   return {
     id: gapId(input.id),
     workspaceId: WS,
@@ -51,7 +58,7 @@ export function makeGap(input: {
     reasonCode: input.reasonCode ?? 'below_threshold',
     topScore: input.topScore === undefined ? 0.41 : input.topScore,
     threshold: 1.2,
-    createdAt: input.createdAt ?? at(30 - (counter % 30), 9, 0),
+    createdAt: input.createdAt ?? defaultCreatedAt(input.id),
   };
 }
 

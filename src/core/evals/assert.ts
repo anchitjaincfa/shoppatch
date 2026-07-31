@@ -15,7 +15,8 @@
  *    are checked. `frame.acts` is documented as derived from `frame.actions`; a frame whose
  *    `acts` claims 'answered_policy' while its `actions` contain nothing that constitutes it is
  *    mislabelled, and `must_perform_act` FAILS on it rather than trusting the label. Same for
- *    `askedSlot` vs a `slot_question` action.
+ *    `askedSlot` vs a `slot_question` action, and for `escalationTriggerId` vs an `escalation`
+ *    action — one-sided evidence is exactly the gap this rule exists to close.
  *
  * 2. SELF-CONTAINMENT AND TIME-INDEPENDENCE. Assertions read the frame and the pinned snapshot
  *    the frame was produced from. They never look anything up live. `must_cite_fact` reads the
@@ -164,6 +165,8 @@ export function describeAssertionBody(assertion: Assertion): string {
       return `must_not_contain(${assertion.values.map((v) => `'${v}'`).join(', ')})`;
     case 'must_have_outcome':
       return `must_have_outcome('${assertion.outcome}')`;
+    case 'must_have_reason_code':
+      return `must_have_reason_code('${assertion.reasonCode}')`;
     case 'must_perform_act':
       return `must_perform_act('${assertion.act}')`;
     case 'must_not_perform_act':
@@ -197,6 +200,8 @@ function check(
       return checkNotContain(assertion, frame);
     case 'must_have_outcome':
       return checkOutcome(assertion, frame);
+    case 'must_have_reason_code':
+      return checkReasonCode(assertion, frame);
     case 'must_perform_act':
       return checkPerformAct(assertion, frame);
     case 'must_not_perform_act':
@@ -336,6 +341,61 @@ function checkOutcome(
 }
 
 /**
+ * must_have_reason_code — pins WHY the turn ended as it did, not merely what it did.
+ *
+ * This exists because `must_have_outcome('abstain')` is too coarse to be a safety claim. A bot
+ * that abstains because retrieval scored `below_threshold` and a bot that abstains because a
+ * required fact was revoked are different products, and — the case that motivated this variant —
+ * a bot that ANSWERS an international-shipping question from the exchange-policy article has a
+ * perfectly respectable outcome ('respond') and a completely broken storyline. `reasonCode` is
+ * the honest signal the whole gap pipeline is built on, so a suite can now pin it directly.
+ *
+ * The detail carries the retrieval trace, because "why did it end up here?" is the very next
+ * question a reader has when a reason code is not the expected one — and the answer is almost
+ * always in the scores, the threshold, and which article was selected.
+ */
+function checkReasonCode(
+  assertion: Extract<Assertion, { kind: 'must_have_reason_code' }>,
+  frame: DecisionFrame
+): FrameVerdict {
+  const passed = frame.reasonCode === assertion.reasonCode;
+  const trace = retrievalSummary(frame);
+  return {
+    passed,
+    expected: `reasonCode '${assertion.reasonCode}'`,
+    actual: `reasonCode '${frame.reasonCode}' (outcome '${frame.outcome}'); ${trace}`,
+    segmentIds: [],
+    citations: [],
+    detail: passed
+      ? `the turn ended because '${assertion.reasonCode}'; ${trace}`
+      : `expected the turn to end because '${assertion.reasonCode}' but it ended because '${frame.reasonCode}' (outcome '${frame.outcome}'); ${trace}`,
+  };
+}
+
+/**
+ * A compact, deterministic rendering of the retrieval trace.
+ *
+ * Fixed-precision scores rather than raw floats so the string is stable to read and to diff.
+ * `topScore: null` is rendered as 'none' — never as a sentinel 0, which would read as "scored
+ * badly" when the truth is "the corpus produced no candidate at all".
+ */
+function retrievalSummary(frame: DecisionFrame): string {
+  const { topScore, secondScore, threshold, selectedArticleId, candidates } = frame.retrieval;
+  const score = (n: number | null) => (n === null ? 'none' : n.toFixed(3));
+  const top = candidates
+    .slice(0, 3)
+    .map((c) => `${c.articleId}=${c.score.toFixed(3)}/${c.eligibility}`)
+    .join(', ');
+  return [
+    `retrieval topScore=${score(topScore)}`,
+    `secondScore=${score(secondScore)}`,
+    `threshold=${threshold.toFixed(3)}`,
+    `selected=${selectedArticleId === null ? 'none' : `'${selectedArticleId}'`}`,
+    `candidates=[${top.length > 0 ? top : 'none'}]`,
+  ].join(', ');
+}
+
+/**
  * must_perform_act — THE ANTI-GAMING PREDICATE.
  *
  * `acts` is contractually derived from `actions`. This checks both: the frame must claim the
@@ -444,27 +504,39 @@ function checkInStockAlternative(frame: DecisionFrame): FrameVerdict {
   };
 }
 
+/**
+ * must_escalate — the frame must name the trigger AND carry the escalation that fired it.
+ *
+ * Symmetric with `must_ask_slot`, and for the same reason: `escalationTriggerId` is a label and
+ * the `escalation` action is the evidence. Accepting either one alone would let a frame that
+ * agrees with itself about nothing satisfy the most consequential assertion in the set — a
+ * handoff to a human is precisely the behaviour nobody may fake.
+ */
 function checkEscalate(
   assertion: Extract<Assertion, { kind: 'must_escalate' }>,
   frame: DecisionFrame
 ): FrameVerdict {
   const escalations = frame.actions.flatMap((a) => (a.kind === 'escalation' ? [a] : []));
-  const hit = escalations.find((e) => e.triggerId === assertion.triggerId) ?? null;
+  const action = escalations.find((e) => e.triggerId === assertion.triggerId) ?? null;
+  const labelled = frame.escalationTriggerId === assertion.triggerId;
+  const label = frame.escalationTriggerId === null ? 'null' : `'${frame.escalationTriggerId}'`;
+
   return {
-    passed: hit !== null,
-    expected: `an escalation action with triggerId '${assertion.triggerId}'`,
-    actual:
-      escalations.length === 0
-        ? `no escalation action (actions: ${actionKinds(frame)}; frame.escalationTriggerId=${
-            frame.escalationTriggerId === null ? 'null' : `'${frame.escalationTriggerId}'`
-          })`
-        : `escalation triggers: ${escalations.map((e) => e.triggerId).join(', ')}`,
+    passed: labelled && action !== null,
+    expected: `escalationTriggerId === '${assertion.triggerId}' and an escalation action with that trigger`,
+    actual: `frame.escalationTriggerId=${label}; escalation actions: [${escalations
+      .map((e) => e.triggerId)
+      .join(', ')}]${escalations.length === 0 ? ` (actions: ${actionKinds(frame)})` : ''}`,
     segmentIds: [],
     citations: [],
     detail:
-      hit !== null
-        ? `escalated on '${assertion.triggerId}': ${hit.reason}`
-        : `the turn did not escalate on '${assertion.triggerId}'`,
+      labelled && action !== null
+        ? `escalated on '${assertion.triggerId}': ${action.reason}`
+        : labelled
+          ? `frame.escalationTriggerId claims '${assertion.triggerId}' but no escalation action fired it`
+          : action !== null
+            ? `an escalation action for '${assertion.triggerId}' exists but frame.escalationTriggerId is ${label}`
+            : `the turn did not escalate on '${assertion.triggerId}'`,
   };
 }
 

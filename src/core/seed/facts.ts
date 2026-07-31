@@ -65,9 +65,14 @@ export const FACT_KEYS = {
  * analysis, patch and eval workstreams agree on the spelling — but no PolicyFact carries
  * them in v1, and the seed test asserts that.
  */
+export const MISSING_FACT_KEY_IDS = {
+  shippingInternationalRegions: factKey('shipping.international.regions'),
+  shippingInternationalFee: factKey('shipping.international.fee'),
+} as const;
+
 export const MISSING_FACT_KEYS: FactKey[] = [
-  factKey('shipping.international.regions'),
-  factKey('shipping.international.fee'),
+  MISSING_FACT_KEY_IDS.shippingInternationalRegions,
+  MISSING_FACT_KEY_IDS.shippingInternationalFee,
 ];
 
 // ═══════════════════════════ provenance sources ═══════════════════════════
@@ -421,9 +426,15 @@ export const POLICY_FACTS: PolicyFact[] = [
     revision: 1,
     value: {
       type: 'text',
+      // ★ CALIBRATION NOTE: "promo codes" → "promotional codes of any kind". Identical meaning,
+      // identical provenance — but the literal phrase "promo code" is one of the offer-shaped
+      // terms the discount guardrail blocks, so the merchant's own refusal was being blocked
+      // as if it were an offer. The wording change is what lets the store's authorized answer
+      // reach the shopper.
       value:
-        'Northwind does not issue discount or promo codes — the price you see is the price all ' +
-        'year, and Trailhead Club members earn 5% back as store credit instead',
+        'Northwind does not issue discount or promotional codes of any kind — the price you ' +
+        'see is the price all year, and Trailhead Club members earn 5% back as store credit ' +
+        'instead',
     },
     provenance: {
       kind: 'merchant_attestation',

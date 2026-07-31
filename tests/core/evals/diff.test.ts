@@ -104,20 +104,26 @@ describe('buildEvalDiff', () => {
   it('names which assertions changed state, and only those', () => {
     const regressed = diff.scenarios.find((s) => s.scenarioId === SCENARIO_IDS.returns);
     expect(regressed?.assertions).toHaveLength(2);
-    expect(regressed?.changedAssertions.map((a) => a.index)).toEqual([1]);
+    // Revoking the fact takes the turn from 'respond' to 'abstain', so BOTH assertions move.
+    expect(regressed?.changedAssertions.map((a) => a.index)).toEqual([0, 1]);
+    expect(regressed?.assertions.map((a) => a.label)).toEqual([
+      "final: must_have_outcome('respond')",
+      "final: must_cite_fact('returns.window')",
+    ]);
 
-    const changed = regressed?.changedAssertions[0];
-    expect(changed?.change).toBe('regressed');
-    expect(changed?.label).toBe("final: must_cite_fact('returns.window')");
-    expect(changed?.base?.passed).toBe(true);
-    expect(changed?.candidate?.passed).toBe(false);
-    // The full structured evidence rides along for the detail panel.
-    expect(changed?.candidate?.evidence.actual).toBeTruthy();
+    for (const changed of regressed?.changedAssertions ?? []) {
+      expect(changed.change).toBe('regressed');
+      expect(changed.base?.passed).toBe(true);
+      expect(changed.candidate?.passed).toBe(false);
+      // The full structured evidence rides along for the detail panel.
+      expect(changed.candidate?.evidence.actual).toBeTruthy();
+      expect(changed.candidate?.detail).toBeTruthy();
+    }
 
-    // The outcome assertion still passes on both sides — 'abstain' is still a response... no:
-    // the candidate abstains, so `must_have_outcome('respond')` also fails. Assert what is true.
-    const unchangedAssertion = regressed?.assertions[0];
-    expect(unchangedAssertion?.changed).toBe(true);
+    // A scenario whose assertions all hold on both sides reports nothing changed.
+    const unchanged = diff.scenarios.find((s) => s.scenarioId === SCENARIO_IDS.shipping);
+    expect(unchanged?.assertions.every((a) => a.change === 'unchanged_pass')).toBe(true);
+    expect(unchanged?.changedAssertions).toEqual([]);
   });
 
   it('pairs the rendered text of both sides, turn by turn', () => {

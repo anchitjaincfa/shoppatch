@@ -25,6 +25,7 @@ import {
   ESCALATION_TRIGGER_ID,
   FACT_IDS,
   FACT_KEYS,
+  PLAYBOOK_ID,
   PRODUCT_IDS,
   SCENARIO_IDS,
   SLOT_NAMES,
@@ -83,6 +84,26 @@ describe('runScenario', () => {
   });
 
   it('opens a scenario mid-flow when the scenario pins a playbook', () => {
+    // 'hello there' carries no playbook evidence whatsoever. With the playbook pinned by the
+    // scenario it is carried over as conversation state, so the flow continues and asks for the
+    // first declared constraint; without it the turn would fall through to retrieval and abstain.
+    const midFlow = makeScenario({
+      id: SCENARIO_IDS.clarify,
+      playbookId: PLAYBOOK_ID,
+      shopperUtterances: ['hello there'],
+      assertions: [{ scope: 'final', assertion: { kind: 'must_ask_slot', slot: SLOT_NAMES.size } }],
+    });
+    const pinned = runScenario(makeManifest(), overlay(), midFlow);
+    expect(pinned.frames[0].playbookId).toBe(PLAYBOOK_ID);
+    expect(pinned.frames[0].outcome).toBe('clarify');
+    expect(pinned.passed, pinned.assertionResults.map((r) => r.detail).join(' | ')).toBe(true);
+
+    const unpinned = runScenario(makeManifest(), overlay(), { ...midFlow, playbookId: null });
+    expect(unpinned.frames[0].playbookId).toBeNull();
+    expect(unpinned.frames[0].outcome).toBe('abstain');
+  });
+
+  it('offers an in-stock alternative through the real runtime, with the decision-time stock', () => {
     const scenario = makeScenario({
       id: SCENARIO_IDS.alternative,
       playbookId: null,

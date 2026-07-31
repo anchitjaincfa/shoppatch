@@ -38,6 +38,14 @@ export {
 } from './runner';
 
 export {
+  isSuiteValid,
+  validateScenario,
+  validateSuite,
+  type SuiteProblem,
+  type SuiteProblemCode,
+} from './validate';
+
+export {
   buildEvalDiff,
   type AssertionDiff,
   type ChangeKind,

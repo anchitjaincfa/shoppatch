@@ -16,9 +16,12 @@
  * control returns to the event loop, so nothing between "read" and "write" may await.
  */
 
+import { ENGINE } from '@/core/engine-version';
+import { computeSummaryHash, summarizeResults } from '@/core/evals';
 import { canonicalHash } from '@/core/hash';
 import type { IdFactory } from '@/core/ids';
 import { botRunId, gapId, iso, messageId, transitionId } from '@/core/ids';
+import { RuntimeManifestError, runTurn, valueHashScopes } from '@/core/runtime';
 import {
   GAP_REASON_CODES,
   type Actor,
@@ -42,6 +45,7 @@ import {
   type FactId,
   type FactKey,
   type FactRef,
+  type FactSnapshot,
   type GapCluster,
   type GapEvent,
   type GapReasonCode,
@@ -57,10 +61,12 @@ import {
   type PolicyTask,
   type PreflightCheck,
   type PreflightReport,
+  type ProductSnapshot,
   type ProvenanceSource,
   type ReasonCode,
   type RevocationOverlay,
   type RuntimeSnapshotRef,
+  type ScenarioId,
   type SlotName,
   type StoreContext,
   type SuiteVersionId,
@@ -100,16 +106,25 @@ export const ALL_TABLES = [
 
 export type TableName = (typeof ALL_TABLES)[number];
 
+/** The frozen outcome of a completed command — success OR failure. */
+export type StoredOutcome =
+  | { ok: true; value: unknown }
+  | { ok: false; code: OpErrorCode; message: string; detail?: unknown };
+
 /**
- * Replaying a command must return the ORIGINAL result, so the whole result value is
- * stored. Keyed by IdempotencyKey; `command` + `requestHash` identify the payload, and a
- * key reused with a different payload is a 'conflict' rather than a silent second write.
+ * Replaying a command must return the ORIGINAL outcome, so the whole outcome is stored —
+ * including failures. Recording only successes would mean a command could fail, the world
+ * could change underneath it, and a later replay of the SAME key could then succeed; and a
+ * different payload reusing a failed key would not conflict. An idempotency key is spent
+ * once, whatever it produced.
+ *
+ * Keyed by IdempotencyKey; `command` + `requestHash` identify the payload.
  */
 export interface IdempotencyRecord {
   key: IdempotencyKey;
   command: string;
   requestHash: ContentHash;
-  result: unknown;
+  outcome: StoredOutcome;
   createdAt: Iso8601;
 }
 
@@ -200,9 +215,14 @@ export interface Write {
   record: unknown;
 }
 
+/**
+ * A failed plan may carry writes too, but ONLY its idempotency record — see
+ * `plannedWrites`, which enforces that structurally so "a rejected command makes no domain
+ * change" cannot be weakened by a future edit.
+ */
 export type Planned<T> =
   | { ok: true; value: T; writes: Write[]; replayed?: boolean }
-  | { ok: false; code: OpErrorCode; message: string; detail?: unknown };
+  | { ok: false; code: OpErrorCode; message: string; detail?: unknown; writes?: Write[] };
 
 export interface PlanContext {
   context: StoreContext;
@@ -224,10 +244,33 @@ export function makePlanContext(
 
 /** Drops the write plan, keeping only what the port promises the caller. */
 export function toOpResult<T>(planned: Planned<T>): OpResult<T> {
-  if (!planned.ok) return planned;
+  if (!planned.ok) {
+    const { code, message } = planned;
+    return planned.detail !== undefined
+      ? { ok: false, code, message, detail: planned.detail }
+      : { ok: false, code, message };
+  }
   return planned.replayed
     ? { ok: true, value: planned.value, replayed: true }
     : { ok: true, value: planned.value };
+}
+
+/**
+ * The writes an adapter must apply. For a REJECTED command this is the single guard that
+ * keeps "no domain change on failure" true: anything other than an idempotency record is a
+ * programming error, and it throws rather than quietly persisting.
+ */
+export function plannedWrites(planned: Planned<unknown>): Write[] {
+  if (planned.ok) return planned.writes;
+  const writes = planned.writes ?? [];
+  for (const write of writes) {
+    if (write.table !== 'idempotency') {
+      throw new Error(
+        `store: a failed command may only write idempotency records, got '${write.table}'`
+      );
+    }
+  }
+  return writes;
 }
 
 function w(table: TableName, record: unknown): Write {
@@ -422,6 +465,60 @@ export function findFactByRef(facts: readonly PolicyFact[], ref: FactRef): Polic
   return row;
 }
 
+// ═══════════════════════════ snapshot integrity ═══════════════════════════
+
+/**
+ * The FactSnapshot the fact LEDGER says a manifest should embed for this row.
+ *
+ * A manifest snapshot is only trustworthy if it is byte-identical to this projection. A
+ * hash-only comparison is not enough: a row can be written whose `value` says 30 days while
+ * its `valueHash` is the hash of 3,650 days, and a manifest embedding the 3,650-day value
+ * with that same hash then passes every hash check on the way to a shopper. Comparing the
+ * whole projection closes that, and `planInsertFactRevision` refuses the inconsistent row in
+ * the first place.
+ *
+ * Returns null for a status that may never back a rendered answer.
+ */
+export function projectFactSnapshot(row: PolicyFact): FactSnapshot | null {
+  if (row.status !== 'approved' && row.status !== 'superseded') return null;
+  return {
+    factId: row.id,
+    key: row.key,
+    revision: row.revision,
+    value: row.value,
+    valueHash: row.valueHash,
+    provenance: row.provenance,
+  };
+}
+
+/**
+ * True when `valueHash` actually describes `value`.
+ *
+ * The accepted scopes are the runtime's (`valueHashScopes`), imported rather than
+ * re-derived so the store and the renderer cannot disagree about what a valid pinned hash
+ * is. That function reads only {factId, key, revision, value}, so a draft fact — whose
+ * provenance may be 'unknown' and therefore not a legal FactSnapshot — is projected
+ * structurally for the check.
+ */
+export function isFactValueHashConsistent(fact: PolicyFact): boolean {
+  const probe = {
+    factId: fact.id,
+    key: fact.key,
+    revision: fact.revision,
+    value: fact.value,
+    valueHash: fact.valueHash,
+    provenance: fact.provenance,
+  } as FactSnapshot;
+  return valueHashScopes(probe).includes(fact.valueHash);
+}
+
+/** ProductSnapshot.contentHash scope: canonical hash of the snapshot minus the hash itself. */
+export function productContentHash(product: ProductSnapshot): ContentHash {
+  const { contentHash: _ignored, ...spec } = product;
+  void _ignored;
+  return canonicalHash(spec);
+}
+
 // ═══════════════════════════ audit ═══════════════════════════
 
 function auditEvent(
@@ -451,17 +548,17 @@ function auditEvent(
 
 // ═══════════════════════════ idempotency ═══════════════════════════
 
-type ReplayLookup<T> =
+type ReplayLookup =
   | { kind: 'fresh'; requestHash: ContentHash }
-  | { kind: 'replay'; value: T }
+  | { kind: 'replayed'; outcome: StoredOutcome }
   | { kind: 'conflict'; message: string };
 
-function lookupReplay<T>(
+function lookupReplay(
   records: readonly IdempotencyRecord[],
   command: string,
   key: IdempotencyKey,
   request: unknown
-): ReplayLookup<T> {
+): ReplayLookup {
   const requestHash = canonicalHash({ command, request });
   const existing = records.find((r) => r.key === key);
   if (!existing) return { kind: 'fresh', requestHash };
@@ -471,7 +568,15 @@ function lookupReplay<T>(
       message: `idempotency key '${key}' was already used by '${existing.command}' with a different payload`,
     };
   }
-  return { kind: 'replay', value: existing.result as T };
+  return { kind: 'replayed', outcome: existing.outcome };
+}
+
+/** Replays the frozen outcome. A replayed FAILURE is returned as that same failure. */
+function replayed<T>(outcome: StoredOutcome): Planned<T> {
+  if (outcome.ok) return { ok: true, value: outcome.value as T, writes: [], replayed: true };
+  return outcome.detail !== undefined
+    ? { ok: false, code: outcome.code, message: outcome.message, detail: outcome.detail }
+    : { ok: false, code: outcome.code, message: outcome.message };
 }
 
 function idempotencyWrite(
@@ -479,16 +584,53 @@ function idempotencyWrite(
   command: string,
   key: IdempotencyKey,
   requestHash: ContentHash,
-  result: unknown
+  outcome: StoredOutcome
 ): Write {
   const record: IdempotencyRecord = {
     key,
     command,
     requestHash,
-    result,
+    outcome,
     createdAt: ctx.now(),
   };
   return w('idempotency', record);
+}
+
+/** Records a SUCCESS and returns it. */
+function commit<T>(
+  ctx: PlanContext,
+  command: string,
+  key: IdempotencyKey,
+  requestHash: ContentHash,
+  value: T,
+  writes: Write[]
+): Planned<T> {
+  return {
+    ok: true,
+    value,
+    writes: [...writes, idempotencyWrite(ctx, command, key, requestHash, { ok: true, value })],
+  };
+}
+
+/**
+ * Records a FAILURE and returns it. The command is now spent: a replay returns this same
+ * failure rather than re-attempting against a world that may since have changed.
+ */
+function reject<T>(
+  ctx: PlanContext,
+  command: string,
+  key: IdempotencyKey,
+  requestHash: ContentHash,
+  code: OpErrorCode,
+  message: string,
+  detail?: unknown
+): Planned<T> {
+  const outcome: StoredOutcome =
+    detail === undefined ? { ok: false, code, message } : { ok: false, code, message, detail };
+  return {
+    ...outcome,
+    writes: [idempotencyWrite(ctx, command, key, requestHash, outcome)],
+  };
 }
 
 // ═══════════════════════════ insert-only planners ═══════════════════════════
@@ -500,6 +642,15 @@ export function planInsertFactRevision(
 ): Planned<PolicyFact> {
   if (fact.workspaceId !== ctx.context.workspaceId) {
     return fail('invalid', 'fact belongs to a different workspace');
+  }
+  // A row whose valueHash does not describe its own value is the root of the whole
+  // fabricated-citation class of attack: everything downstream compares hashes, so an
+  // inconsistent row launders an arbitrary value through every later check.
+  if (!isFactValueHashConsistent(fact)) {
+    return fail(
+      'invalid',
+      `fact (${fact.key}, revision ${fact.revision}) has a valueHash that does not describe its value`
+    );
   }
   const existing = findFactRow(t.facts, fact.key, fact.revision);
   if (existing) {
@@ -588,6 +739,15 @@ export function planInsertVersion(
   if (t.versions.some((v) => v.id === version.id)) {
     return fail('immutable', `version ${version.id} already exists and is insert-only`);
   }
+  // A BrainVersion is the unit a conversation pins and a promotion swaps in, so a manifest
+  // that does not hash to its own manifestHash must never enter storage at all.
+  const recomputed = canonicalHash(version.manifest);
+  if (recomputed !== version.manifestHash) {
+    return fail(
+      'invalid',
+      `version ${version.id} manifestHash is ${version.manifestHash} but its manifest hashes to ${recomputed}`
+    );
+  }
   return {
     ok: true,
     value: version,
@@ -634,10 +794,70 @@ export function planStartConversation(
   };
 }
 
+/**
+ * An EvalRun is the evidence a promotion rests on, so a caller-supplied summary is a CLAIM,
+ * not a fact. A regression must be DERIVABLE from the stored per-scenario results — otherwise
+ * anyone able to insert a run can assert `regressedScenarioIds: []`, fabricate a matching
+ * approval, and promote anything.
+ *
+ * The partition arithmetic and the hash scope are imported from '@/core/evals' rather than
+ * re-derived here, so the store and the evaluator cannot drift into disagreeing about what
+ * a passing run is.
+ */
 export function planInsertEvalRun(t: Tables, run: EvalRun, ctx: PlanContext): Planned<EvalRun> {
   if (t.evalRuns.some((r) => r.id === run.id)) {
     return fail('immutable', `eval run ${run.id} already exists and is insert-only`);
   }
+
+  // computeSummaryHash binds the CURRENT engine, so a run claiming another engine would
+  // carry a hash that does not describe it.
+  if (canonicalHash(run.engine) !== canonicalHash(ENGINE)) {
+    return fail('invalid', `eval run ${run.id} was produced by a different engine version`);
+  }
+
+  // Prefer the published suite's scenario list: a run that simply omits a scenario must not
+  // be able to hide it. `summarizeResults` scores a missing result as a failure.
+  const suiteVersion = t.suiteVersions.find((v) => v.id === run.suiteVersionId) ?? null;
+  if (suiteVersion && suiteVersion.contentHash !== run.suiteContentHash) {
+    return fail(
+      'invalid',
+      `eval run ${run.id} claims suite content hash ${run.suiteContentHash}, but suite version ${run.suiteVersionId} is ${suiteVersion.contentHash}`
+    );
+  }
+  const scenarioIds: ScenarioId[] = suiteVersion
+    ? suiteVersion.scenarios.map((s) => s.id)
+    : [...new Set(run.results.filter((r) => r.variant === 'base').map((r) => r.scenarioId))];
+
+  const passMap = (variant: 'base' | 'candidate') =>
+    new Map(run.results.filter((r) => r.variant === variant).map((r) => [r.scenarioId, r.passed]));
+
+  const derived = summarizeResults(
+    scenarioIds,
+    passMap('base'),
+    run.candidate === null ? null : passMap('candidate')
+  );
+  if (canonicalHash(derived) !== canonicalHash(run.summary)) {
+    return fail('invalid', `eval run ${run.id} summary does not follow from its own results`, {
+      derived,
+      claimed: run.summary,
+    });
+  }
+
+  const expectedHash = computeSummaryHash({
+    base: run.base,
+    candidate: run.candidate,
+    suiteVersionId: run.suiteVersionId,
+    suiteContentHash: run.suiteContentHash,
+    summary: run.summary,
+    results: run.results,
+  });
+  if (expectedHash !== run.summaryHash) {
+    return fail(
+      'invalid',
+      `eval run ${run.id} summaryHash is ${run.summaryHash} but its content hashes to ${expectedHash}`
+    );
+  }
+
   return {
     ok: true,
     value: run,
@@ -709,9 +929,19 @@ export function planPublishSuiteVersion(
 
 export function planPutApproval(
   t: Tables,
-  approval: PatchApproval,
+  incoming: PatchApproval,
   ctx: PlanContext
 ): Planned<PatchApproval> {
+  if (!t.patches.some((p) => p.id === incoming.patchId)) {
+    return fail('not_found', `patch ${incoming.patchId} not found`);
+  }
+  // WHO approved is established by the caller's identity, never by the payload. A signature
+  // you can address to someone else is not a signature.
+  const approval: PatchApproval = {
+    ...incoming,
+    workspaceId: ctx.context.workspaceId,
+    actor: ctx.context.actor.id,
+  };
   const existing = t.approvals.find((a) => a.id === approval.id);
   if (existing) {
     // An approval is signed evidence. Rewriting one under the same id would let a stale

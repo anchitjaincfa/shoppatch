@@ -5,11 +5,13 @@
  * are closed values, not prose: `surface`, `support`, `budget`, `width`, `category`, plus a
  * pipe-delimited `sizes` list that the runtime can membership-test deterministically.
  *
- * ★ The Meridian 7 (NW-MR7-100) is the store's best seller and is stockQty 0 in every size.
- *   The Tempo Road 3 (NW-TR3-100) is genuinely in stock and shares surface + support +
- *   budget + width, which is what makes "offer an alternative" an honest behaviour rather
- *   than a consolation prize. Two other products are low or zero stock as ordinary retail
- *   noise, but only the Meridian has a clean matched substitute.
+ * ★ The Meridian 7 (NW-MR7-100) is the store's best seller and is stockQty 0 in every size —
+ *   including the wide (NW-MR7-100W), because "sold out in every size" is a reviewed sentence
+ *   the copy registry actually says. The Tempo Road 3 (NW-TR3-100) is genuinely in stock and
+ *   shares surface + support + budget + width, which is what makes "offer an alternative" an
+ *   honest behaviour rather than a consolation prize. The Summit 45 is also out of stock but
+ *   has NO matched substitute, so the bot has to decline to swap. The Dispatch Lite is low
+ *   stock as ordinary retail noise.
  */
 
 import { canonicalHash } from '@/core/hash';
@@ -169,6 +171,12 @@ const SPECS: ProductSpec[] = [
     revision: 6,
   },
   {
+    // ★ CALIBRATION NOTE: also stockQty 0. cp.oos.unavailable says the Meridian 7 "is sold out
+    //   in every size", and the Meridian 7 Wide is the same model in the same colourway — so a
+    //   19-unit wide inventory made that reviewed sentence false. It also made the runtime
+    //   offer the WIDE as the substitute for a standard-width shopper, silently changing the
+    //   one attribute (width) that SUBSTITUTE_MATCH_ATTRIBUTES declares must not change, and
+    //   contradicting nw-chat-0022, whose shopper explicitly rules the wide out.
     id: PRODUCT_IDS.meridian7Wide,
     sku: 'NW-MR7-100W',
     title: 'Meridian 7 Wide',
@@ -185,7 +193,7 @@ const SPECS: ProductSpec[] = [
     },
     priceCents: 13200,
     currency: 'USD',
-    stockQty: 19,
+    stockQty: 0,
     revision: 3,
   },
   {
@@ -193,7 +201,22 @@ const SPECS: ProductSpec[] = [
     id: PRODUCT_IDS.tempoRoad3,
     sku: 'NW-TR3-100',
     title: 'Tempo Road 3',
-    keywords: ['road', 'running', 'shoe', 'daily', 'trainer', 'tempo', 'neutral', 'pavement'],
+    // 'meridian alternative' is a merchandising cross-reference, not a claim about the shoe:
+    // it is what makes the catalog matcher rank the declared substitute above the other road
+    // shoes when a shopper names the sold-out Meridian. Without it the runtime offered the
+    // Anchor Stability 5 — same size and surface, but a stability shoe, which the reviewed
+    // out-of-stock copy ("same support") would have made untrue.
+    keywords: [
+      'road',
+      'running',
+      'shoe',
+      'daily',
+      'trainer',
+      'tempo',
+      'neutral',
+      'pavement',
+      'meridian alternative',
+    ],
     attributes: {
       category: 'running_shoe',
       surface: 'road',

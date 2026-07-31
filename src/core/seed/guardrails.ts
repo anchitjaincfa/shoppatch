@@ -22,21 +22,38 @@ import { ESCALATION_TRIGGER_IDS } from './playbooks';
 
 export const GUARDRAILS: Guardrail[] = [
   {
+    /**
+     * ★ CALIBRATION NOTE — these terms are OFFER-SHAPED on purpose.
+     *
+     * The guardrail matches assembled segment text and cannot read negation, so the original
+     * bare terms ('discount', 'promo', 'promotion') fired on Northwind's own REFUSAL —
+     * "Northwind does not issue discount or promotional codes …" — and blocked the one answer
+     * the merchant actually authorized. Every discount question in the corpus came back as
+     * "I've flagged it for the team", which reads as evasive rather than principled, and the
+     * frozen eval suite (scn.discount_refused_from_fact) requires the opposite: respond, and
+     * cite discount.authority.
+     *
+     * Each term below is a phrase that can only appear in an OFFER, never in a refusal. Note
+     * that '% off' was also removed because the tokenizer strips '%', leaving the bare word
+     * 'off' — which would have fired on any sentence containing "off".
+     */
     kind: 'forbid_discount_authority',
     terms: [
-      'discount',
-      'discounts',
       'coupon',
       'coupon code',
-      'promo',
       'promo code',
-      'promotion',
-      '% off',
+      'discount code',
+      'voucher',
       'percent off',
       'price match',
-      'voucher',
+      'we can match',
       'sale price',
       'markdown',
+      'use code',
+      'use the code',
+      'enter the code',
+      'apply the code',
+      'at checkout use',
     ],
     authorizedByFactKey: FACT_KEYS.discountAuthority,
   },

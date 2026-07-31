@@ -23,6 +23,7 @@ import type {
   FactKey,
   FactResolution,
   FactSnapshot,
+  FactValue,
   GapReasonCode,
   KbArticle,
   RevocationOverlay,
@@ -78,7 +79,11 @@ export function isValueHashConsistent(snapshot: FactSnapshot): boolean {
 }
 
 export interface FactResolver {
-  resolve(slot: TemplateSlot, key: FactKey): FactResolution;
+  /**
+   * `accepts` is the template's declared type contract for the slot. An empty list means the
+   * slot is not declared at all — a malformed template — and nothing can satisfy it.
+   */
+  resolve(slot: TemplateSlot, key: FactKey, accepts?: readonly FactValue['type'][]): FactResolution;
   /** Resolution keyed only by fact key, for objections and guardrails (no template slot). */
   resolveKey(key: FactKey): FactResolution;
 }
@@ -89,7 +94,11 @@ export function createFactResolver(
 ): FactResolver {
   const revoked = new Set<FactId>(overlay.revokedFactIds);
 
-  const resolve = (slot: TemplateSlot, key: FactKey): FactResolution => {
+  const resolve = (
+    slot: TemplateSlot,
+    key: FactKey,
+    accepts?: readonly FactValue['type'][]
+  ): FactResolution => {
     if (key === UNBOUND_FACT_KEY) return { slot, key, resolved: null, failure: 'missing' };
     const snapshot = selectSnapshot(manifest, key);
     if (!snapshot) return { slot, key, resolved: null, failure: 'missing' };
@@ -98,29 +107,81 @@ export function createFactResolver(
     if (!isValueHashConsistent(snapshot)) {
       return { slot, key, resolved: null, failure: 'hash_mismatch' };
     }
+    // The template declares which FactValue types a slot accepts; a binding to the wrong shape
+    // is unusable, and an unusable fact is, from the shopper's side, a fact we do not have.
+    if (accepts !== undefined && !accepts.includes(snapshot.value.type)) {
+      return { slot, key, resolved: null, failure: 'missing' };
+    }
+    if (!isRenderableFactValue(snapshot.value)) {
+      return { slot, key, resolved: null, failure: 'missing' };
+    }
     return { slot, key, resolved: snapshot, failure: null };
   };
 
   return {
+    // The slot is only a display label in this path; there is no template involved.
     resolve,
     resolveKey: (key: FactKey) => resolve(key as unknown as TemplateSlot, key),
   };
 }
 
 /**
- * Required facts for an article, derived from the TEMPLATE's declared fact slots (never from a
- * separate list on the article, which could drift). Slots are visited in sorted order so the
- * trace is stable regardless of template authoring order.
+ * The facts an article actually needs.
+ *
+ * Derived from the UNION of the template's declared `factSlots` and the fact nodes the template
+ * actually renders. Declared-only was unsafe in both directions: a template could render a
+ * fact node nobody declared (which then reached the renderer with no snapshot), and a policy
+ * template could declare nothing at all and render claim-bearing copy with no fact behind it.
+ *
+ * A slot that is USED but not DECLARED gets an empty `accepts` list, so nothing satisfies it
+ * and the article abstains. That is the fail-closed reading of a malformed template.
+ */
+export function requiredFactSlots(
+  template: ArticleTemplate
+): { slot: TemplateSlot; accepts: readonly FactValue['type'][] }[] {
+  const declared = new Map<TemplateSlot, readonly FactValue['type'][]>(
+    template.factSlots.map((s) => [s.slot, s.accepts])
+  );
+  const used = template.nodes.flatMap((n) => (n.kind === 'fact' ? [n.slot] : []));
+  const slots = new Set<TemplateSlot>([...declared.keys(), ...used]);
+
+  return [...slots]
+    .sort(compareIds)
+    .map((slot) => ({ slot, accepts: declared.get(slot) ?? [] }));
+}
+
+/**
+ * Resolves every required fact for an article. Slots are visited in sorted order so the trace
+ * is stable regardless of template authoring order.
  */
 export function resolveArticleFacts(
   article: KbArticle,
   template: ArticleTemplate,
   resolver: FactResolver
 ): FactResolution[] {
-  return [...template.factSlots]
-    .sort((a, b) => compareIds(a.slot, b.slot))
-    .map(({ slot }) => resolver.resolve(slot, article.factBindings[slot] ?? UNBOUND_FACT_KEY));
+  return requiredFactSlots(template).map(({ slot, accepts }) =>
+    resolver.resolve(slot, article.factBindings[slot] ?? UNBOUND_FACT_KEY, accepts)
+  );
 }
+
+/**
+ * Structural bound on a fact value before it may be rendered.
+ *
+ * `FactValue.text` is the one merchant-authored string the renderer emits. It is authorized,
+ * versioned, revocable and always citation-bearing — but it is still the weakest point in the
+ * model, so it is held to a shape: bounded length, no control characters, no line breaks that
+ * could restructure the rendered answer.
+ */
+export function isRenderableFactValue(value: FactValue): boolean {
+  if (value.type !== 'text') return true;
+  if (value.value.length === 0 || value.value.length > MAX_FACT_TEXT_LENGTH) return false;
+  return !CONTROL_CHARACTERS.test(value.value);
+}
+
+/** ASCII control characters and DEL — never legitimate inside a rendered claim. */
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+export const MAX_FACT_TEXT_LENGTH = 400;
 
 /** First failure in resolution order, or null when every required fact resolved. */
 export function firstFailure(resolutions: readonly FactResolution[]): FactFailure | null {

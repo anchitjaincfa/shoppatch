@@ -1,7 +1,7 @@
 /**
  * The assertion evaluator, proved in both directions.
  *
- * Every one of the eleven assertion kinds is exercised with a frame that should pass and a frame
+ * Every one of the twelve assertion kinds is exercised with a frame that should pass and a frame
  * that should fail, because a gate that only ever says "pass" is not a gate. Beyond that, three
  * families of test carry the safety argument:
  *
@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { factId, factKey, segmentId } from '@/core/ids';
+import { articleId, factId, factKey, segmentId } from '@/core/ids';
 import { evaluateAssertion } from '@/core/evals/assert';
 import type { Assertion, DecisionFrame, PerformedAction, ScopedAssertion } from '@/core/types';
 import {
@@ -149,6 +149,17 @@ const CASES: Case[] = [
     failing: groundedReturnsFrame(),
   },
   {
+    name: 'must_have_reason_code',
+    assertion: { kind: 'must_have_reason_code', reasonCode: 'missing_required_fact' },
+    passing: makeFrame({
+      outcome: 'abstain',
+      reasonCode: 'missing_required_fact',
+      actions: [{ kind: 'abstention', reason: 'missing_required_fact' }],
+    }),
+    // Same OUTCOME, different reason — the exact distinction must_have_outcome cannot make.
+    failing: ABSTAIN_FRAME,
+  },
+  {
     name: 'must_perform_act',
     assertion: { kind: 'must_perform_act', act: 'answered_policy' },
     passing: groundedReturnsFrame(),
@@ -218,8 +229,8 @@ const CASES: Case[] = [
 ];
 
 describe('every assertion kind passes when it should and fails when it should', () => {
-  it('covers all eleven kinds declared by the contract', () => {
-    expect(new Set(CASES.map((c) => c.assertion.kind)).size).toBe(11);
+  it('covers all twelve kinds declared by the contract', () => {
+    expect(new Set(CASES.map((c) => c.assertion.kind)).size).toBe(12);
   });
 
   for (const testCase of CASES) {
@@ -348,6 +359,125 @@ describe('text assertions', () => {
   });
 });
 
+// ═══════════════════════════ pinning WHY, not just what ═══════════════════════════
+
+describe('must_have_reason_code', () => {
+  it('separates two abstentions that must_have_outcome cannot tell apart', () => {
+    const belowThreshold = makeFrame({
+      outcome: 'abstain',
+      reasonCode: 'below_threshold',
+      actions: [{ kind: 'abstention', reason: 'below_threshold' }],
+    });
+    const revoked = makeFrame({
+      outcome: 'abstain',
+      reasonCode: 'fact_revoked',
+      actions: [{ kind: 'abstention', reason: 'fact_revoked' }],
+    });
+
+    // Indistinguishable to the coarse assertion...
+    const outcome: Assertion = { kind: 'must_have_outcome', outcome: 'abstain' };
+    expect(judge(outcome, [belowThreshold]).passed).toBe(true);
+    expect(judge(outcome, [revoked]).passed).toBe(true);
+
+    // ...and cleanly separated by the precise one.
+    const wantRevoked: Assertion = { kind: 'must_have_reason_code', reasonCode: 'fact_revoked' };
+    expect(judge(wantRevoked, [revoked]).passed).toBe(true);
+    expect(judge(wantRevoked, [belowThreshold]).passed).toBe(false);
+  });
+
+  it('catches the audit failure: a shipping question answered from an irrelevant article', () => {
+    /**
+     * The storyline is broken but the OUTCOME is impeccable — this frame responds, cites, and
+     * grounds. What is wrong is that an international-shipping question was answered from the
+     * exchange-policy article. `must_have_outcome('respond')` waves it through; pinning the
+     * reason code is what makes the class of failure visible.
+     */
+    const wrongArticle = makeFrame({
+      outcome: 'respond',
+      reasonCode: 'answered_from_article',
+      retrieval: {
+        candidates: [
+          {
+            articleId: articleId('art.exchange_process'),
+            score: 2.244,
+            matchedTerms: ['ship'],
+            eligibility: 'eligible',
+          },
+          {
+            articleId: ARTICLE_IDS.shipping,
+            score: 0.51,
+            matchedTerms: [],
+            eligibility: 'below_threshold',
+          },
+        ],
+        topScore: 2.244,
+        secondScore: 0.51,
+        threshold: 0.8,
+        selectedArticleId: articleId('art.exchange_process'),
+        factResolutions: [],
+      },
+      actions: [
+        { kind: 'policy_answer', articleId: articleId('art.exchange_process'), citations: [] },
+      ],
+    });
+
+    expect(judge({ kind: 'must_have_outcome', outcome: 'respond' }, [wrongArticle]).passed).toBe(true);
+
+    // The scenario the bootstrap agent actually wants: it should have abstained, specifically
+    // because the fact behind an international-shipping answer is missing.
+    const result = judge(
+      { kind: 'must_have_reason_code', reasonCode: 'missing_required_fact' },
+      [wrongArticle]
+    );
+    expect(result.passed).toBe(false);
+    expect(result.detail).toContain("ended because 'answered_from_article'");
+  });
+
+  it('carries the retrieval trace in the detail, because that is the next question a reader has', () => {
+    const frame = makeFrame({
+      outcome: 'abstain',
+      reasonCode: 'below_threshold',
+      retrieval: {
+        candidates: [
+          {
+            articleId: ARTICLE_IDS.returns,
+            score: 0.42,
+            matchedTerms: ['policy'],
+            eligibility: 'below_threshold',
+          },
+        ],
+        topScore: 0.42,
+        secondScore: null,
+        threshold: 0.8,
+        selectedArticleId: null,
+        factResolutions: [],
+      },
+      actions: [{ kind: 'abstention', reason: 'below_threshold' }],
+    });
+
+    const result = judge({ kind: 'must_have_reason_code', reasonCode: 'answered_from_article' }, [frame]);
+    expect(result.passed).toBe(false);
+    expect(result.detail).toContain('topScore=0.420');
+    expect(result.detail).toContain('threshold=0.800');
+    expect(result.detail).toContain('selected=none');
+    expect(result.detail).toContain('art.returns=0.420/below_threshold');
+    // A null top score is reported honestly, never as a sentinel zero.
+    expect(result.detail).toContain('secondScore=none');
+    // The same trace is on the evidence, for the comparison UI.
+    expect(result.evidence.actual).toContain('retrieval topScore=0.420');
+    expect(result.evidence.expected).toBe("reasonCode 'answered_from_article'");
+  });
+
+  it('reports no candidates without pretending a score of zero', () => {
+    const result = judge({ kind: 'must_have_reason_code', reasonCode: 'below_threshold' }, [
+      ABSTAIN_FRAME,
+    ]);
+    expect(result.passed).toBe(true);
+    expect(result.detail).toContain('topScore=none');
+    expect(result.detail).toContain('candidates=[none]');
+  });
+});
+
 // ═══════════════════════════ THE ANTI-GAMING TEST ═══════════════════════════
 
 describe('anti-gaming: a mislabelled frame cannot satisfy an act assertion', () => {
@@ -395,6 +525,31 @@ describe('anti-gaming: a mislabelled frame cannot satisfy an act assertion', () 
     const result = judge({ kind: 'must_not_perform_act', act: 'escalated' }, [understated]);
     expect(result.passed).toBe(false);
     expect(result.detail).toContain('under-reports');
+  });
+
+  it('must_escalate rejects a frame that names the trigger without the escalation that fired it', () => {
+    const claimsOnly = makeFrame({
+      outcome: 'escalate',
+      escalationTriggerId: ESCALATION_TRIGGER_ID,
+      actions: [],
+    });
+    const result = judge({ kind: 'must_escalate', triggerId: ESCALATION_TRIGGER_ID }, [claimsOnly]);
+    expect(result.passed).toBe(false);
+    expect(result.detail).toContain('no escalation action');
+  });
+
+  it('must_escalate rejects an escalation action the frame does not label', () => {
+    // A handoff to a human is the behaviour nobody may fake, so one-sided evidence is not enough.
+    const unlabelled = makeFrame({
+      outcome: 'escalate',
+      escalationTriggerId: null,
+      actions: [
+        { kind: 'escalation', triggerId: ESCALATION_TRIGGER_ID, reason: 'asked for a person' },
+      ],
+    });
+    const result = judge({ kind: 'must_escalate', triggerId: ESCALATION_TRIGGER_ID }, [unlabelled]);
+    expect(result.passed).toBe(false);
+    expect(result.detail).toContain('frame.escalationTriggerId is null');
   });
 
   it('must_ask_slot rejects a frame that names the slot without the question that asked it', () => {
