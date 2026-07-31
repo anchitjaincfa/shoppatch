@@ -101,7 +101,7 @@ export function SalesReadiness({ suiteVersion, run }: SalesReadinessProps) {
         <ul className="flex list-disc flex-col gap-2 pl-4 text-[0.8125rem] leading-relaxed text-ink-muted marker:text-ink-subtle">
           <li>
             Membership is read from each scenario&apos;s assertions, not from a hand-kept list — a
-            scenario added later from a real shopper gap lands in the right group automatically.
+            scenario added later from an observed gap lands in the right group automatically.
           </li>
           <li>
             A scenario can verify more than one behaviour and is listed under each, so the group

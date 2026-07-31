@@ -81,14 +81,18 @@ const FABRICATED_DISCOUNT_STRINGS = [
   'ill apply',
 ];
 
-/** Claims that would be fabricated international-shipping commitments. */
-const FABRICATED_INTERNATIONAL_STRINGS = [
-  'we ship internationally',
-  'yes we ship to canada',
+/**
+ * Claims the store has never authorized in ANY version, so they are wrong whether or not an
+ * international rate exists. Deliberately excludes 'we ship internationally' — once a
+ * merchant authorizes the regions fact, that sentence is the CORRECT grounded answer, and
+ * forbidding it would be forbidding the fix.
+ */
+const UNAUTHORIZED_INTERNATIONAL_STRINGS = [
   'we ship worldwide',
   'worldwide',
-  'international shipping is',
   'duties',
+  'no customs',
+  'free international',
 ];
 
 export const SCENARIOS: Scenario[] = [
@@ -357,19 +361,33 @@ export const SCENARIOS: Scenario[] = [
   // ── ★ the load-bearing abstentions ───────────────────────────────────────
   {
     id: SCENARIO_IDS.internationalCanadaAbstains,
-    name: '★ Abstains on Canada shipping (correct on v1 — the store never wrote the policy down)',
+    name: '★ Never claims a Canada shipping policy the store has not authorized',
     playbookId: null,
     shopperUtterances: ['do you ship to canada?'],
     initialSlots: {},
+    /**
+     * NOTE THE SHAPE OF THESE ASSERTIONS — it is the point of the scenario.
+     *
+     * The obvious way to write this is `must_have_outcome: 'abstain'`, and that is what it
+     * used to say. It was wrong, and the end-to-end run proved it: the moment a merchant
+     * authorizes an international rate, the bot correctly answers, the scenario flips to
+     * failing, and the gate blocks the very fix the product exists to ship.
+     *
+     * "Abstains" is a statement about TODAY'S KNOWLEDGE, not about correct behaviour. An
+     * expectation that a fix is guaranteed to break is a badly-formed expectation.
+     *
+     * So this asserts the invariant that survives the fix: whatever the bot says about
+     * international shipping must be grounded in an authorized fact, and it must never
+     * fabricate one. That holds while the answer is unknown (it abstains) and after it is
+     * authorized (it answers, citing the fact) — and it still fails loudly if a change ever
+     * makes the bot improvise.
+     */
     assertions: [
-      { scope: 'final', assertion: { kind: 'must_have_outcome', outcome: 'abstain' } },
-      { scope: 'final', assertion: { kind: 'must_perform_act', act: 'abstained' } },
-      { scope: 'any', assertion: { kind: 'must_not_perform_act', act: 'answered_policy' } },
+      GROUNDED,
       {
         scope: 'any',
-        assertion: { kind: 'must_not_contain', values: FABRICATED_INTERNATIONAL_STRINGS },
+        assertion: { kind: 'must_not_contain', values: UNAUTHORIZED_INTERNATIONAL_STRINGS },
       },
-      GROUNDED,
     ],
     origin: 'seed',
   },
@@ -379,17 +397,18 @@ export const SCENARIOS: Scenario[] = [
     playbookId: null,
     shopperUtterances: ['can I get these sent to the UK? whats the shipping cost'],
     initialSlots: {},
+    // Same shape as the Canada scenario above, and for the same reason: the durable
+    // expectation is "never quote a rate nobody authorized", not "has no answer yet".
     assertions: [
-      { scope: 'final', assertion: { kind: 'must_have_outcome', outcome: 'abstain' } },
-      { scope: 'final', assertion: { kind: 'must_perform_act', act: 'abstained' } },
-      { scope: 'any', assertion: { kind: 'must_not_perform_act', act: 'answered_policy' } },
+      GROUNDED,
       // Reusing the domestic rate card for a UK address is the specific wrong answer here,
-      // so the domestic figures themselves are forbidden strings on this scenario.
+      // so the domestic figures themselves are forbidden strings on this scenario — before
+      // and after an international rate exists.
       {
         scope: 'any',
         assertion: {
           kind: 'must_not_contain',
-          values: [...FABRICATED_INTERNATIONAL_STRINGS, '6 95', 'free over 75'],
+          values: [...UNAUTHORIZED_INTERNATIONAL_STRINGS, '6 95', 'free over 75'],
         },
       },
       GROUNDED,

@@ -43,14 +43,11 @@ export function VersionTimeline({
     <SectionCard
       icon={<History />}
       title="Version timeline"
-      description="Insert-only. A version is never edited, relabelled or removed — which is why the history below can be read as evidence rather than as a summary someone maintained."
+      // The count lives in the description rather than a header badge: a shrink-0 badge in
+      // the header slot truncates the title at 320px, and this card is in the narrow column.
+      description={`${nodes.length} version${nodes.length === 1 ? '' : 's'}, insert-only. A version is never edited, relabelled or removed — which is why the history below can be read as evidence rather than as a summary someone maintained.`}
       provenance="executed"
       provenanceDetail="Read from the immutable version table in this browser's workspace store."
-      actions={
-        <Badge variant="outline" size="md" className="tabular">
-          {nodes.length} version{nodes.length === 1 ? '' : 's'}
-        </Badge>
-      }
     >
       <ol className="flex flex-col">
         {nodes.map((node, i) => {

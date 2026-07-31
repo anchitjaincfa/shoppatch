@@ -19,6 +19,7 @@ import { buttonStyles } from '@/components/ui/button-styles';
 import { NAV } from '@/components/shell/nav';
 import { SectionCard } from '@/components/shell/SectionCard';
 import { countLabel, formatPercent, formatRelativeTime, truncate } from '@/lib/workspace/format';
+import { WrappingTitle } from '@/features/deployments/atoms';
 import type { AttentionItem, OverviewModel } from './lib/view-model';
 
 const PATCHES_HREF = NAV.find((n) => n.label === 'Patches')?.href ?? '/patches';
@@ -29,13 +30,15 @@ export function NeedsAttention({ model, now }: { model: OverviewModel; now: numb
   return (
     <SectionCard
       icon={<ListChecks />}
-      title="Needs your attention"
+      title={<WrappingTitle>Needs your attention</WrappingTitle>}
       description="Open gap clusters from the newest analysis run, ranked by how many shoppers asked. Answering the top one changes the most conversations."
       provenance="executed"
       provenanceDetail="Clusters and their volumes are computed in this browser from recorded gap events."
       actions={
         attention.length > 0 ? (
-          <Link href={PATCHES_HREF} className={buttonStyles('primary', 'sm')}>
+          // Hidden on the narrowest layout: every row below carries its own action, and a
+          // shrink-0 button in the header slot truncates the card title at 320px.
+          <Link href={PATCHES_HREF} className={buttonStyles('primary', 'sm', 'hidden sm:inline-flex')}>
             Open patches
             <ArrowRight aria-hidden="true" className="size-4" />
           </Link>

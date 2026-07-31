@@ -4,7 +4,7 @@ import { WorkspaceBoundary } from '@/features/conversations/WorkspaceBoundary';
 
 export const metadata: Metadata = {
   title: 'Conversations',
-  description: 'Real shopper transcripts with the decision trace behind every reply.',
+  description: 'Replayed scenario transcripts with the decision trace behind every reply.',
 };
 
 /**

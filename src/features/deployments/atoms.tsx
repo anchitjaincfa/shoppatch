@@ -168,6 +168,16 @@ export function commandSentence(command: DeploymentCommandKind): string {
 }
 
 /**
+ * `SectionCard` truncates its heading so a long title cannot push the header out of shape.
+ * That is right at desktop widths and wrong at 320px, where a title beside a provenance badge
+ * has ~170px and ellipses away. A wrapping child overrides the nowrap without touching the
+ * shared primitive: the text wraps to a second line instead of disappearing.
+ */
+export function WrappingTitle({ children }: { children: React.ReactNode }) {
+  return <span className="whitespace-normal">{children}</span>;
+}
+
+/**
  * The seeding state, rendered as what it is.
  *
  * `status.phase === 'seeding'` carries a written detail string — the bootstrapper reports the

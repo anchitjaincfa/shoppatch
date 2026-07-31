@@ -22,7 +22,7 @@ import type {
   ProductSnapshot,
   SlotName,
 } from '@/core/types';
-import { canonicalHash } from '@/core/hash';
+import { productContentHash } from '@/core/snapshots';
 import { foldTokens, tokenize, tokenizeAll } from './tokenize';
 import { compareIds } from './retrieval';
 import { MAX_RENDERABLE_TEXT_LENGTH, SKU_PATTERN, screenProductText } from './claims';
@@ -245,22 +245,19 @@ export function productDefect(product: ProductSnapshot): string | null {
 }
 
 /**
- * Accepted canonical scopes for `contentHash`. As with FactSnapshot.valueHash the contract does
- * not name the scope, so we accept the plausible ones — all of them functions of price, stock,
- * title and sku, which is what the check exists to protect.
+ * ONE scope, imported rather than re-derived.
+ *
+ * This used to accept three "plausible" scopes because the contract had not named one. Two
+ * of them omitted `keywords` and `attributes` — the very fields retrieval and substitution
+ * match on — so a product could be re-tagged into a different size or surface while its
+ * pinned hash still verified. Meanwhile promotion checked the strict scope, so the runtime
+ * accepted snapshots the gate would have refused.
+ *
+ * types.ts now names the scope normatively, and there is exactly one implementation of it in
+ * core/snapshots. A tolerant verifier is not a verifier.
  */
-export function productContentHashScopes(product: ProductSnapshot): ContentHash[] {
-  const { contentHash: _ignored, ...withoutHash } = product;
-  const { id, sku, title, priceCents, currency, stockQty, revision, attributes } = product;
-  return [
-    canonicalHash(withoutHash),
-    canonicalHash({ id, sku, title, priceCents, currency, stockQty, revision }),
-    canonicalHash({ sku, title, priceCents, currency, stockQty, revision, attributes }),
-  ];
-}
-
 export function isProductContentHashConsistent(product: ProductSnapshot): boolean {
-  return productContentHashScopes(product).includes(product.contentHash);
+  return productContentHash(product) === product.contentHash;
 }
 
 /**

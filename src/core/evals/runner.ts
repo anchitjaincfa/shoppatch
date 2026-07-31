@@ -143,7 +143,24 @@ export interface RunEvalInput {
 export function runEval(input: RunEvalInput): EvalRun {
   const scenarios = input.suiteVersion.scenarios;
   const candidate = input.candidate ?? null;
-  const options = input.options ?? {};
+
+  /**
+   * A PRE-BUILT INDEX IS DISCARDED HERE, DELIBERATELY.
+   *
+   * `options` is shared by both variants, so an `index` passed in would be built from ONE
+   * manifest and then used to retrieve against BOTH. A caller who passed the base index —
+   * which is the natural thing to have on hand — would make every article the candidate
+   * ADDS unreachable during candidate evaluation. The run then reports "unchanged, no
+   * regressions" for behaviour it never exercised, and that clean result is precisely what
+   * unlocks approval and promotion.
+   *
+   * That is the worst failure this system can have: the gate passing something it did not
+   * test. It happened once. Rather than document the hazard, the API now refuses it — each
+   * variant builds its own index from its own manifest. Re-indexing a small article corpus
+   * is cheap; a silently untested promotion is not.
+   */
+  const { index: _discardedSharedIndex, ...options } = input.options ?? {};
+  void _discardedSharedIndex;
 
   const baseResults = scenarios.map((s) =>
     runScenario(input.base.manifest, input.base.overlay, s, 'base', options)

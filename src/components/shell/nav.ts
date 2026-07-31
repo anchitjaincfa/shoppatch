@@ -35,7 +35,7 @@ export const NAV: readonly NavItem[] = [
     href: '/conversations',
     label: 'Conversations',
     icon: MessagesSquare,
-    description: 'Real shopper transcripts with the decision trace behind every reply.',
+    description: 'Replayed scenario transcripts with the decision trace behind every reply.',
   },
   {
     href: '/patches',

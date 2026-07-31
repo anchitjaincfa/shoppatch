@@ -255,7 +255,7 @@ function Header({ meta }: { meta?: React.ReactNode }) {
         </>
       }
       title="Conversations"
-      description="Real shopper transcripts with the decision trace behind every reply — and a playground that executes the same runtime on anything you type."
+      description="Replayed scenario transcripts with the decision trace behind every reply — and a playground that executes the same runtime on anything you type."
       provenance="executed"
       provenanceDetail="Every reply and every frame on this page was produced by the deterministic runtime in your browser."
       meta={meta}

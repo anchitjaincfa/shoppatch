@@ -15,11 +15,15 @@
       WorkspaceStore│port                                │same pure functions
                     │                                    │
         ┌───────────┴────────────┐           ┌───────────┴───────────┐
-        │ IndexedDbWorkspaceStore│           │ PostgresWorkspaceStore│
-        │ public demo, in-browser│           │ authenticated, RLS    │
+        │ IndexedDbWorkspaceStore│           │ MemoryWorkspaceStore  │
+        │ public demo, in-browser│           │ reference impl        │
         └────────────────────────┘           └───────────────────────┘
                     ▲                                    ▲
                     └──────── one shared conformance suite ───────┘
+
+A PostgresWorkspaceStore is designed but NOT built. The port and the conformance suite
+exist so a third adapter could be held to identical semantics; today the suite runs against
+the two above.
 ```
 
 The chat surface, the eval runner and the browser demo all call **the same** `runTurn`.

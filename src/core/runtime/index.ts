@@ -77,7 +77,6 @@ export {
   matchProducts,
   preservesSubstitutionInvariants,
   productDefect,
-  productContentHashScopes,
   isProductContentHashConsistent,
   type ProductMatch,
   type SubstitutionPolicy,

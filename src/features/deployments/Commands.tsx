@@ -33,13 +33,12 @@ import type {
   EvalRun,
   OpResult,
   PreflightReport,
-  VersionId,
 } from '@/core/types';
 import type { WorkspaceContextValue, WorkspaceSnapshot } from '@/lib/workspace/contract';
 import { formatBps, formatRelativeTime } from '@/lib/workspace/format';
 import { ConflictPanel } from './ConflictPanel';
 import { PreflightChecklist } from './PreflightChecklist';
-import { HashChip } from './atoms';
+import { HashChip, WrappingTitle } from './atoms';
 import {
   CANARY_OPTIONS,
   candidateVersionId,
@@ -93,7 +92,7 @@ export function Commands({
   pendingRollback,
   onPendingRollbackChange,
 }: CommandsProps) {
-  const { deployment, versions, transitions, patches, evalRuns } = data;
+  const { deployment, versions, transitions, patches } = data;
 
   const attachable = React.useMemo(
     () => [...versions].reverse().filter((v) => v.id !== deployment.primaryVersionId),
@@ -201,7 +200,7 @@ export function Commands({
 
       <SectionCard
         icon={<Wand2 />}
-        title="Attach a candidate"
+        title={<WrappingTitle>Attach a candidate</WrappingTitle>}
         description="Preview attaches a candidate without moving the live pointer. Staging additionally records a canary allocation. Neither changes what an existing conversation is answered from."
         provenance="executed"
         provenanceDetail="Runs the store's preview / stage commands against this browser's workspace."
@@ -302,7 +301,7 @@ export function Commands({
 
       <SectionCard
         icon={<Rocket />}
-        title="Promote a patch"
+        title={<WrappingTitle>Promote a patch</WrappingTitle>}
         description="Promotion is a compare-and-swap on the deployment generation, so if two people promote at the same moment exactly one succeeds and the other is told the world moved."
         provenance="executed"
         provenanceDetail="Preflight below is the advisory mirror; the store re-runs it inside the promotion transaction."

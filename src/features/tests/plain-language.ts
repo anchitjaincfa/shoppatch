@@ -158,7 +158,7 @@ const ORIGIN_LABEL: Record<'seed' | 'from_gap' | 'merchant', string> = {
 const ORIGIN_DETAIL: Record<'seed' | 'from_gap' | 'merchant', string> = {
   seed: 'Shipped with the workspace as a baseline behaviour check.',
   from_gap:
-    'Derived from a real shopper question the bot could not answer — the failure that prompted the patch is now a permanent test.',
+    'Derived from a shopper question the bot could not answer — the failure that prompted the patch is now a permanent test.',
   merchant: 'Written by someone on the merchant team.',
 };
 

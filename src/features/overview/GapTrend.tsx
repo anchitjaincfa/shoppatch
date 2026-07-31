@@ -31,6 +31,7 @@ import { ProvenanceBadge } from '@/components/shell/ProvenanceBadge';
 import { SectionCard } from '@/components/shell/SectionCard';
 import type { GapMetrics } from '@/core/gaps';
 import { countLabel, formatDayLabel } from '@/lib/workspace/format';
+import { WrappingTitle } from '@/features/deployments/atoms';
 import { summariseTrend } from './lib/view-model';
 
 export function GapTrend({ metrics }: { metrics: GapMetrics }) {
@@ -43,16 +44,10 @@ export function GapTrend({ metrics }: { metrics: GapMetrics }) {
   return (
     <SectionCard
       icon={<TrendingUp />}
-      title="Coverage gaps per day"
+      title={<WrappingTitle>Coverage gaps per day</WrappingTitle>}
       description="Bucketed by UTC calendar day from the timestamp on each recorded gap. Days with no gaps are zeros, not missing points."
       provenance="executed"
       provenanceDetail="The arithmetic runs in your browser over real GapEvent timestamps."
-      actions={
-        <ProvenanceBadge
-          tier="scenario"
-          detail="The corpus being counted is a labelled synthetic conversation set. This is not observed production traffic."
-        />
-      }
     >
       {data.length === 0 ? (
         <EmptyState
@@ -63,6 +58,25 @@ export function GapTrend({ metrics }: { metrics: GapMetrics }) {
         />
       ) : (
         <div className="flex flex-col gap-3">
+          {/* Both tiers, side by side, in the body rather than the header slot — they are the
+              point of this card and must never be squeezed out at a narrow width. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <ProvenanceBadge
+              tier="executed"
+              detail="The bucketing arithmetic runs in your browser over real GapEvent timestamps."
+            />
+            <span aria-hidden="true" className="text-xs text-ink-subtle">
+              computation
+            </span>
+            <ProvenanceBadge
+              tier="scenario"
+              detail="The corpus being counted is a labelled synthetic conversation set. This is not observed production traffic."
+            />
+            <span aria-hidden="true" className="text-xs text-ink-subtle">
+              corpus
+            </span>
+          </div>
+
           <p className="text-[0.8125rem] leading-relaxed text-ink-muted">
             <span className="tabular font-medium text-ink">{countLabel(summary.total, 'gap')}</span>{' '}
             over <span className="tabular font-medium text-ink">{summary.days}</span> days

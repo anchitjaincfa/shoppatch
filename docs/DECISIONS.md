@@ -217,3 +217,58 @@ audited.
 
 Worth stating plainly: the mechanism caught its authors. That is the strongest evidence
 available that it is load-bearing rather than decorative.
+
+---
+
+## Known defects, from the final review
+
+A final adversarial pass verified 6 of 8 earlier fixes as holding and found 13 new defects.
+The ones fixed are described above. These are the ones **still open**, recorded here rather
+than quietly left for someone to discover:
+
+**Fixed in this pass**
+
+- *The browser evaluated the candidate using the base version's search index.* `runEval`
+  applies one `options` object to both variants, and the provider filled it with
+  `indexFor(baseVersion)` — so an article the patch ADDS was unreachable while evaluating
+  that patch. Every scenario read "unchanged", the summary reported no regressions, and
+  that clean result is exactly what unlocks approval and promotion. **The gate was passing
+  work it had not tested — the worst failure this system can have.** `runEval` now discards
+  a shared index outright, so the mistake is not expressible, and a regression test pins it.
+- *Product hash verification was tolerant.* The runtime accepted three "plausible" hash
+  scopes, two of which omitted `keywords` and `attributes` — the fields retrieval and
+  substitution match on. Promotion meanwhile used the strict scope, so the runtime accepted
+  snapshots the gate would refuse. One scope now, named normatively in `types.ts`.
+- *Several documentation claims were false.* The README claimed shopper messages are
+  redacted (they are not — the corpus is synthetic and local), and that a Postgres adapter
+  activates via `DATABASE_URL` (it does not exist). Seeded synthetic utterances were called
+  "real shopper transcripts" in four places. All corrected.
+
+**Still open — do not rely on these**
+
+1. **Eval evidence is caller-authored.** `insertEvalRun` recomputes the summary from
+   supplied `passed` flags but never proves the scenarios were executed, and suite
+   publication does not validate structure or `contentHash`. A caller reaching the store
+   directly could publish an empty suite, invent consistent results, obtain a matching
+   approval and promote. The UI never does this, but "the store is authoritative" is
+   therefore not yet fully true for eval evidence. The fix is to execute base and candidate
+   inside the store command rather than accept a run.
+2. **Role enforcement is only in React.** `can()` gates the UI; store semantics never
+   consult `actor.role`. Anything calling the store directly bypasses every capability.
+3. **Promotion's post-swap bookkeeping swallows failures.** After the deployment ships,
+   `updatePatch` and `setClusterStatus` are awaited but their results ignored, so a
+   conflict there leaves version, patch and cluster disagreeing while the action reports
+   success.
+4. **"Withdraw — I don't know yet" cannot work for an already-provided fact.**
+   `openPolicyTask` rejects provided inputs until retracted, and no retract action is
+   exposed. UNKNOWN is also still styled as a warning rather than the neutral, complete
+   decision the product says it is.
+5. **Bootstrap can report ready after a partial failure** — per-item failures are not
+   collected into the status.
+6. **The end-to-end test proves the domain, not the wiring.** It drives the core and the
+   reference store directly, bypassing `WorkspaceActions` and every surface — which is
+   precisely where the eval-index bug lived. Its header now says so.
+
+The honest summary: the domain model and its safety properties are solid and executed. The
+seam between that model and the React application has had one serious bug found in it and
+is the least-verified part of the system.

@@ -29,7 +29,7 @@ import { SectionCard } from '@/components/shell/SectionCard';
 import type { BrainVersion, VersionId } from '@/core/types';
 import { diffManifests, type ChangeKind } from '@/core/patches/diff';
 import { formatDate } from '@/lib/workspace/format';
-import { HashChip } from './atoms';
+import { HashChip, WrappingTitle } from './atoms';
 import { versionById, versionLabel } from './lib/model';
 
 export interface ManifestDiffPanelProps {
@@ -81,7 +81,7 @@ export function ManifestDiffPanel({
   return (
     <SectionCard
       icon={<GitCompareArrows />}
-      title="Compare two versions"
+      title={<WrappingTitle>Compare two versions</WrappingTitle>}
       description="Both sides are immutable snapshots, so this comparison is reproducible: the same pair always yields the same diff."
       provenance="executed"
       provenanceDetail="Computed in your browser from the two embedded manifests."

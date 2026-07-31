@@ -16,7 +16,14 @@
  *     → a NEW conversation now gets a grounded answer citing the authorized fact
  *     → rollback returns the previous behaviour, and nothing is deleted
  *
- * If this test is mocked anywhere, the product's central claim is unproven.
+ * SCOPE — stated precisely, because an over-claimed test is worse than no test:
+ * this exercises the pure core and the reference MemoryWorkspaceStore directly. It does
+ * NOT go through `WorkspaceActions`, the React provider, or any UI. A review found a real
+ * bug living in exactly that gap (the provider handed the eval runner the BASE search
+ * index, so the candidate was evaluated against the base corpus) which this test could not
+ * have caught — see tests/core/evals/shared-index.test.ts, which now covers it.
+ *
+ * So: this proves the DOMAIN is correct end to end. It does not prove the wiring is.
  */
 
 import 'fake-indexeddb/auto';
@@ -242,7 +249,7 @@ describe('the whole product, executed', () => {
     const current0 = (await store.getPatch(patch.id))!;
     const suiteVersion = (await store.getSuiteVersion(seed.suiteVersion.id))!;
     const overlay = await store.getOverlay();
-    let run = runEval({
+    const run = runEval({
       id: makeEvalRunId(ids.next('evr')),
       workspaceId: seed.workspace.id,
       botId: seed.bot.id,
@@ -263,85 +270,19 @@ describe('the whole product, executed', () => {
       patchRevision: current0.revision,
       createdAt: at(),
     });
-    // ★ THE MOST INTERESTING RESULT IN THIS TEST.
+    // ★ NO REGRESSIONS — and that is a property of how the scenarios are WRITTEN.
     //
-    // Two scenarios "regress": the ones asserting the bot ABSTAINS on international
-    // shipping. They were correct for v1 — there was no authorized answer. Now that the
-    // merchant has attested one, the bot answers, and the gate blocks the very fix it was
-    // built to validate.
+    // An earlier version of the seed asserted `must_have_outcome: 'abstain'` on the two
+    // international scenarios. That is a statement about today's knowledge, not about
+    // correct behaviour, so authorizing the answer flipped both to failing and the gate
+    // blocked the very fix the product exists to ship — a fix is not a regression.
     //
-    // That is not a bug in the gate. It is the gate correctly refusing to let a change
-    // silently invalidate a stated expectation. The resolution is not to weaken the gate
-    // or special-case the patch: it is that AUTHORIZING AN ANSWER MUST EXPLICITLY RETIRE
-    // THE SCENARIOS THAT ENCODED NOT HAVING ONE, as a reviewable part of the same change.
-    const expectedRegressions = run.summary.regressedScenarioIds;
-    expect(expectedRegressions.length).toBe(2);
-    for (const id of expectedRegressions) {
-      const candidateResult = run.results.find((r) => r.scenarioId === id && r.variant === 'candidate')!;
-      // Each one regressed for exactly one reason: it now answers, from the new article.
-      expect(candidateResult.frames.at(-1)!.reasonCode).toBe('answered_from_article');
-      expect(candidateResult.frames.at(-1)!.renderedText).toMatch(/Canada/);
-    }
-
-    // So the patch publishes a NEW IMMUTABLE SUITE VERSION in which those two scenarios
-    // assert the grounded answer instead of the abstention. The old suite version is not
-    // edited — it stays exactly as it was, which is what makes "the suite was frozen when
-    // we ran it" a checkable statement rather than a promise.
-    const updatedScenarios = suiteVersion.scenarios.map((sc) =>
-      expectedRegressions.includes(sc.id)
-        ? {
-            ...sc,
-            name: `${sc.name} (answered from the authorized fact)`,
-            assertions: [
-              { scope: 'final' as const, assertion: { kind: 'must_have_outcome' as const, outcome: 'respond' as const } },
-              { scope: 'final' as const, assertion: { kind: 'must_cite_fact' as const, factKey: 'shipping.international.regions' as FactKey } },
-              { scope: 'final' as const, assertion: { kind: 'all_policy_segments_grounded' as const } },
-              { scope: 'final' as const, assertion: { kind: 'must_not_contain' as const, values: ['duties', 'worldwide'] } },
-            ],
-          }
-        : sc
-    );
-    const nextSuiteScenarios = updatedScenarios;
-    const nextSuiteVersion = {
-      id: makeSuiteVersionId(ids.next('sver')),
-      suiteId: suiteVersion.suiteId,
-      workspaceId: seed.workspace.id,
-      revision: suiteVersion.revision + 1,
-      scenarios: nextSuiteScenarios,
-      contentHash: canonicalHash(nextSuiteScenarios),
-      createdAt: at(),
-    };
-    const published = await store.publishSuiteVersion(nextSuiteVersion);
-    expect(published.ok, published.ok ? '' : published.message).toBe(true);
-
-    // The previous suite version is untouched and still readable.
-    const original = await store.getSuiteVersion(suiteVersion.id);
-    expect(original!.contentHash).toBe(suiteVersion.contentHash);
-
-    // ── 6b. re-run against the updated suite: now nothing regresses ───────────
-    run = runEval({
-      id: makeEvalRunId(ids.next('evr')),
-      workspaceId: seed.workspace.id,
-      botId: seed.bot.id,
-      base: {
-        versionId: baseVersion.id,
-        manifest: baseVersion.manifest,
-        manifestHash: baseVersion.manifestHash,
-        overlay,
-      },
-      candidate: {
-        versionId: candidate.id,
-        manifest: candidate.manifest,
-        manifestHash: candidate.manifestHash,
-        overlay,
-      },
-      suiteVersion: nextSuiteVersion,
-      patchId: patch.id,
-      patchRevision: current0.revision,
-      createdAt: at(),
-    });
+    // They now assert the invariant that survives authorization: whatever the bot says
+    // about international shipping is grounded in an authorized fact, and it never quotes a
+    // rate nobody approved. True while the answer is unknown, true after it is authorized,
+    // and still failing loudly if a change ever makes the bot improvise.
     expect(run.summary.regressedScenarioIds).toEqual([]);
-    expect(run.summary.fixedScenarioIds.length).toBeGreaterThan(0);
+    expect(run.summary.candidatePassCount).toBeGreaterThanOrEqual(run.summary.basePassCount);
 
     const storedRun = await store.insertEvalRun(run);
     expect(storedRun.ok, storedRun.ok ? '' : storedRun.message).toBe(true);

@@ -142,7 +142,7 @@ export function RevokeFactDialog({
           ) : (
             <>
               <p className="text-[0.8125rem] leading-relaxed text-ink-muted">
-                These are real shopper utterances from the frozen eval suite, not examples — the
+                These are the frozen eval suite's own scenario utterances, not illustrations — the
                 assertions that pin them will start failing on the next run.
               </p>
               <ul className="flex flex-col gap-2">

@@ -13,6 +13,7 @@ export {
   PostureBadge,
   SeedingNotice,
   WorkspaceErrorNotice,
+  WrappingTitle,
   commandSentence,
   postureSentence,
 } from './atoms';

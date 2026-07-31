@@ -835,7 +835,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
             patchId: patch.id,
             patchRevision: patch.revision,
             createdAt: iso(new Date().toISOString()),
-            options: { index: engine.indexFor(baseVersion) },
+            /**
+             * NO SHARED INDEX. `runEval` passes one options object to BOTH variants, so
+             * supplying `engine.indexFor(baseVersion)` here made the candidate retrieve
+             * against the BASE corpus — an article the patch adds could never be found while
+             * evaluating the patch. The run would report "unchanged, no regressions" for
+             * behaviour it had not tested, and that clean result is exactly what unlocks
+             * approval and promotion.
+             *
+             * Each variant now builds its own index from its own manifest. Indexing a
+             * ~12-article corpus twice is trivially cheap; an eval that silently skips the
+             * change it is meant to verify is not.
+             */
           });
 
           // NOTE: the patch is deliberately NOT written here. See the header — a status write

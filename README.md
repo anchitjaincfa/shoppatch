@@ -37,7 +37,9 @@ The four properties below are enforced by the *shape of the code*, not by a vali
 | "The frozen suite" is actually frozen | Eval suites are immutable versions containing scenario snapshots, not mutable rows behind a revision number. |
 | A promotion cannot be raced | Preflight and the CAS are one transaction. Two concurrent promotions: exactly one wins, the loser changes nothing. |
 
-Customer messages are treated as hostile input throughout. They are stored redacted, escaped for display, and passed as bounded data — never concatenated into instructions, and never used to populate a policy value.
+Customer messages are treated as hostile input throughout. They are escaped for display and passed as bounded data — never concatenated into instructions, and never used to populate a policy value. That last point is the load-bearing one: there is no code path from a shopper message to a rendered claim.
+
+**Not yet implemented:** PII redaction at ingest. The demo corpus is synthetic and the store is on your own device, so nothing here needs it — but a real deployment would, and the connector layer is where it belongs.
 
 ## What we measure — and what we don't
 
@@ -66,7 +68,7 @@ npm run typecheck
 
 **No API keys. No database. No configuration.** The public demo is browser-local: state lives in IndexedDB on your device. Loading or crawling the demo creates zero server-side state — no tenants, no rows, no sessions. Your changes are invisible to every other visitor, and "Reset demo" restores the seed.
 
-An authenticated Postgres-backed workspace activates when `DATABASE_URL` is set; both backends implement one storage port and must pass the same conformance suite, which is what stops them drifting.
+A Postgres-backed authenticated workspace is **designed, not built**. The `WorkspaceStore` port and its 52-test conformance suite exist precisely so a second adapter can be held to the same semantics as the in-memory reference — but only the in-memory and IndexedDB adapters are implemented today. `DATABASE_URL` activates nothing yet.
 
 ## Architecture
 

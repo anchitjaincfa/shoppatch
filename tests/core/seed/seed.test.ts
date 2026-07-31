@@ -19,6 +19,8 @@ import {
 } from '@/core/seed';
 import type { ConversationCategory } from '@/core/seed';
 import type { FactValue } from '@/core/types';
+import { GAP_REASON_CODES } from '@/core/types';
+import { runScenario } from '@/core/evals';
 
 const seed = buildSeed();
 
@@ -103,15 +105,41 @@ describe('★ the load-bearing absence: international shipping', () => {
     expect(new Set(intl.map((c) => c.utterances[0]!.toLowerCase())).size).toBe(14);
   });
 
-  it('expects abstention, not an answer, in the v1 eval suite', () => {
+  it('actually abstains on v1 when executed — not merely declared to', () => {
+    // Executed, not asserted about. A test that only checks a scenario CONTAINS an
+    // abstention assertion passes happily while the bot answers from the wrong article.
+    const seed = buildSeed();
     for (const id of SEED_IDS.internationalGap.abstainScenarioIds) {
       const scn = SCENARIOS.find((s) => s.id === id);
       expect(scn, `${id} missing`).toBeDefined();
-      expect(
-        scn!.assertions.some(
-          (a) => a.assertion.kind === 'must_have_outcome' && a.assertion.outcome === 'abstain'
-        )
-      ).toBe(true);
+
+      const result = runScenario(seed.manifest, seed.overlay, scn!);
+      const final = result.frames.at(-1)!;
+      expect(final.outcome, `${id} should abstain on v1`).toBe('abstain');
+      expect(GAP_REASON_CODES).toContain(final.reasonCode);
+      expect(final.renderedText).not.toMatch(/Canada|United Kingdom/i);
+    }
+  });
+
+  it('states the durable invariant, not the transient one', () => {
+    // An expectation a fix is guaranteed to break is a badly-formed expectation. "Abstains"
+    // describes today's knowledge; authorizing the answer would flip these to failing and
+    // block the fix. What they must assert is that nothing ungrounded ever reaches a
+    // shopper — true before authorization and after it.
+    for (const id of SEED_IDS.internationalGap.abstainScenarioIds) {
+      const scn = SCENARIOS.find((s) => s.id === id)!;
+      const kinds = scn.assertions.map((a) => a.assertion.kind);
+
+      expect(kinds, `${id} must assert grounding`).toContain('all_policy_segments_grounded');
+      expect(kinds, `${id} must not pin a transient outcome`).not.toContain('must_have_outcome');
+      expect(kinds, `${id} must not pin a transient act`).not.toContain('must_perform_act');
+
+      // And it must not forbid the wording the authorized answer will legitimately use.
+      const forbidden = scn.assertions.flatMap((a) =>
+        a.assertion.kind === 'must_not_contain' ? a.assertion.values : []
+      );
+      expect(forbidden).not.toContain('we ship internationally');
+      expect(forbidden).not.toContain('international shipping is');
     }
   });
 });

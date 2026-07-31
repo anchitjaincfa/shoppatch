@@ -54,7 +54,10 @@ export function PatchesSurface() {
 type TabKey = 'queue' | 'editor' | 'tasks';
 
 function PatchesWorkspace() {
-  const { status, data, actions, select, busy, lastError, clearError } = useWorkspace();
+  // `lastError` is deliberately not read: this surface renders the OpResult of the operation
+  // it actually issued, so it can offer the right conflict actions for that operation rather
+  // than a generic banner. `clearError` still runs on dismiss so the shared state agrees.
+  const { status, data, actions, select, busy, clearError } = useWorkspace();
 
   const [tab, setTab] = React.useState<TabKey>('queue');
   const [filter, setFilter] = React.useState<ClusterFilter>('open');
