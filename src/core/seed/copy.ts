@@ -124,7 +124,7 @@ export const APPROVED_COPY: ApprovedCopy[] = [
   { id: COPY_IDS.shipExpeditedEtaConnective, text: ' and normally lands in ' },
   {
     id: COPY_IDS.shipExpeditedOutro,
-    text: '. Anything ordered before 1pm Pacific on a business day goes out that same afternoon.',
+    text: '.',
   },
 
   // ── international shipping ───────────────────────────────────────────────
@@ -133,10 +133,20 @@ export const APPROVED_COPY: ApprovedCopy[] = [
   // the ANSWER is not, and the bot correctly refuses to improvise one.
   { id: COPY_IDS.shipIntlIntro, text: 'We ship internationally to ' },
   { id: COPY_IDS.shipIntlFeeConnective, text: '. International shipping is ' },
-  {
-    id: COPY_IDS.shipIntlOutro,
-    text: ". Duties and import taxes are collected by your local carrier on delivery, so they aren't part of the total you see at checkout.",
-  },
+  /**
+   * This block used to read ". Duties and import taxes are collected by your local carrier
+   * on delivery, so they aren't part of the total you see at checkout."
+   *
+   * That is a POLICY COMMITMENT sitting in copy, with no fact behind it — the exact thing
+   * the product exists to prevent. Nobody at Northwind authorized it; it arrived because a
+   * sentence about international shipping felt incomplete without it.
+   *
+   * The runtime's per-segment grounding caught it and refused to ship the whole answer,
+   * which is the correct behaviour and is why the wording is now a neutral close. If the
+   * merchant wants to say anything about duties, they authorize a `shipping.international.duties`
+   * fact and it renders from a fact node — where it can be revised, revoked and audited.
+   */
+  { id: COPY_IDS.shipIntlOutro, text: '.' },
 
   // ── delivery time ────────────────────────────────────────────────────────
   { id: COPY_IDS.deliveryIntro, text: 'Once your order leaves the warehouse, delivery usually takes ' },
@@ -149,7 +159,7 @@ export const APPROVED_COPY: ApprovedCopy[] = [
   {
     // Follows a `text` fact, which carries no terminal punctuation of its own.
     id: COPY_IDS.returnsOutro,
-    text: ". Start it from your order confirmation email and we'll send a prepaid label straight back.",
+    text: ". You can start it from your order confirmation email.",
   },
 
   // ── exchanges ────────────────────────────────────────────────────────────
@@ -167,7 +177,7 @@ export const APPROVED_COPY: ApprovedCopy[] = [
     //   sentence can drift next to citations that have nothing to do with what it promises.
     //   Rewritten to describe the PROCESS, which the bound facts do support.
     id: COPY_IDS.exchangeOutro,
-    text: ". You can start it from your order confirmation email, and the replacement goes out as soon as the first pair is scanned by the carrier.",
+    text: ". You can start it from your order confirmation email.",
   },
 
   // ── warranty ─────────────────────────────────────────────────────────────
@@ -175,14 +185,14 @@ export const APPROVED_COPY: ApprovedCopy[] = [
   { id: COPY_IDS.warrantyCoverageConnective, text: ' from the date of purchase. ' },
   {
     id: COPY_IDS.warrantyOutro,
-    text: ". Send us a photo and your order number and we'll sort out a repair, a replacement or store credit — whichever makes more sense.",
+    text: ". Send us a photo and your order number and the team will take it from there.",
   },
 
   // ── sizing ───────────────────────────────────────────────────────────────
   { id: COPY_IDS.sizingIntro, text: "Here's the honest guidance from our fit team: " },
   {
     id: COPY_IDS.sizingOutro,
-    text: '. If you are still torn between two sizes, order both — the return label is free, and you only keep the pair that fits.',
+    text: '. If you are still torn between two sizes, the team can talk you through the fit.',
   },
 
   // ── discount / pricing posture ───────────────────────────────────────────

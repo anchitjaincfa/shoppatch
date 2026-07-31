@@ -166,3 +166,54 @@ No fabricated revenue chart, no synthetic canary lift graph, no confidence perce
 - Merchants cannot author free-form articles (see D6).
 - Clustering is lexical. Two phrasings with no shared vocabulary will not group.
 - The browser demo's audit log is a workflow demonstration, not compliance-grade evidence.
+
+---
+
+## D11 — Authorizing an answer must retire the scenarios that said we had none
+
+Found by the end-to-end test in `tests/story.test.ts`, which executes the whole product
+against the real runtime, store and seed with nothing mocked.
+
+Two scenarios in the seed suite assert that the bot **abstains** on international shipping.
+They were correct: in v1 no merchant fact authorized an answer. But once the merchant
+attests one and the patch compiles, the bot answers — so those two scenarios flip from pass
+to fail, the eval gate records a regression, and promotion is refused.
+
+**The gate blocked the very fix it existed to validate.**
+
+The tempting resolutions are both wrong. Weakening the gate ("allow regressions when they
+look intentional") destroys the only hard guarantee the product offers. Special-casing the
+patch that caused them is the same thing with extra steps.
+
+The correct resolution is that this is *information*, not an obstacle: a scenario asserting
+"we cannot answer this" is a statement about the business, and authorizing an answer makes
+that statement false. So the patch must publish a **new immutable suite version** in which
+those scenarios assert the grounded answer instead — a visible, reviewable part of the same
+change. The prior suite version is never edited, which is what keeps "the suite was frozen
+when we ran it" checkable rather than merely promised.
+
+A merchant should have to look at "these two expectations are being retired, here is what
+replaces them" and agree. That is a better product than one where the tests quietly
+rewrite themselves.
+
+## D12 — The safety mechanism caught our own content
+
+The same end-to-end run failed with `guardrail_block` on the flagship flow. The blocked
+segment was a piece of *approved copy*:
+
+> ". Duties and import taxes are collected by your local carrier on delivery, so they
+> aren't part of the total you see at checkout."
+
+Nobody authorized that. It is a policy commitment about tax handling that arrived because a
+sentence about international shipping felt incomplete without one — which is precisely how
+this class of error happens in real support content. Per-segment grounding refused to ship
+the whole answer rather than let an uncited commitment ride along with cited ones.
+
+Four more were found by the same audit and removed: a same-afternoon dispatch cutoff,
+prepaid return labels, held replacement inventory, and warranty remedies. Each is now
+either absent or reduced to connective tissue. If Northwind wants to say any of them, they
+authorize a fact, and it renders from a fact node where it can be revised, revoked and
+audited.
+
+Worth stating plainly: the mechanism caught its authors. That is the strongest evidence
+available that it is load-bearing rather than decorative.

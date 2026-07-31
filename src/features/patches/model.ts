@@ -668,6 +668,7 @@ export const PREFLIGHT_LABEL: Record<string, string> = {
   approval_signs_current_state: 'An approval signs this revision, content, candidate and run',
   no_regressed_scenarios: 'No scenario regressed',
   required_facts_available: 'Every embedded fact is still approved and unrevoked',
+  embedded_products_intact: 'Every embedded price and stock snapshot still describes itself',
 };
 
 // ═══════════════════════════ policy tasks ═══════════════════════════
