@@ -15,7 +15,7 @@ export interface PreflightChecklistProps {
 /**
  * ADVISORY PREVIEW — never permission.
  *
- * The authoritative version of these thirteen checks runs inside the store's promotion
+ * The authoritative version of these named checks runs inside the store's promotion
  * transaction, where a concurrent revocation cannot race between the check and the swap.
  * This copy is here so a merchant can read what will be checked and why something is not
  * ready, and the wording says exactly that: a green list is not an entitlement.
@@ -44,7 +44,7 @@ export function PreflightChecklist({ report, className }: PreflightChecklistProp
 
       <p className="max-w-3xl text-[0.8125rem] leading-relaxed text-ink-muted">
         This is a preview of the deployment check, computed from the snapshot in this browser.
-        The store runs the same thirteen checks again{' '}
+        The store runs the same {report.checks.length} named checks again{' '}
         <strong className="font-medium text-ink">inside the promotion transaction</strong>, and
         that run is the authoritative one. A fully green list here means &ldquo;nothing is known to
         be wrong yet&rdquo;, not &ldquo;you may ship&rdquo;.

@@ -21,8 +21,9 @@
 
 import { canonicalHash } from '@/core/hash';
 // Imported, not re-derived: two definitions of "does this snapshot match the ledger" is
-// exactly the drift this advisory mirror exists to avoid.
-import { productContentHash, projectFactSnapshot } from '@/store/semantics';
+// exactly the drift this advisory mirror exists to avoid. They live in core/ so that core
+// never has to reach into the persistence layer to ask.
+import { productContentHash, projectFactSnapshot } from '@/core/snapshots';
 import type {
   BotId,
   BrainVersion,

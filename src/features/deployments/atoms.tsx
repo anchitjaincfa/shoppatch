@@ -167,6 +167,55 @@ export function commandSentence(command: DeploymentCommandKind): string {
   return COMMAND_META[command].sentence;
 }
 
+/**
+ * The seeding state, rendered as what it is.
+ *
+ * `status.phase === 'seeding'` carries a written detail string — the bootstrapper reports the
+ * step it is on, because seeding here is not a fake progress bar: it replays 55 scripted
+ * conversations through the real runtime so that every gap on the Overview is a decision that
+ * actually happened. A dead spinner would hide the one interesting thing about it.
+ */
+export function SeedingNotice({ detail }: { detail: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex flex-col gap-3 rounded-xl border border-accent-line bg-accent-soft/50 px-4 py-4 sm:px-5"
+    >
+      <div className="flex items-center gap-3">
+        <span
+          aria-hidden="true"
+          className="size-2 shrink-0 animate-shimmer rounded-full bg-accent"
+        />
+        <p className="min-w-0 text-sm font-medium text-ink">{detail}</p>
+      </div>
+      <p className="text-[0.8125rem] leading-relaxed text-ink-muted">
+        The workspace is being built in this browser: the scripted corpus is replayed through the
+        same deterministic runtime the live chat uses, and whatever failures fall out become the
+        gap events every number here is counted from. Nothing is pre-baked, which is why this
+        takes a moment.
+      </p>
+    </div>
+  );
+}
+
+/** The store could not open. Almost always private browsing with IndexedDB disabled. */
+export function WorkspaceErrorNotice({ message }: { message: string }) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-col gap-2 rounded-xl border border-danger-line bg-danger-soft px-4 py-4 sm:px-5"
+    >
+      <p className="text-sm font-semibold text-danger-ink">The workspace could not be opened</p>
+      <p className="text-[0.8125rem] leading-relaxed text-ink-muted">{message}</p>
+      <p className="text-xs leading-relaxed text-ink-subtle">
+        This demo stores everything locally in IndexedDB and never sends your data anywhere. Some
+        private-browsing modes disable it entirely, in which case a normal window will work.
+      </p>
+    </div>
+  );
+}
+
 /** A stated design limitation or scope boundary. These are load-bearing on this surface. */
 export function DesignNote({
   title,

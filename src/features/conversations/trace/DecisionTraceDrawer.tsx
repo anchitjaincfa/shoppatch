@@ -87,19 +87,9 @@ export function DecisionTraceDrawer({
           </span>
         ) : undefined
       }
-      headerAside={
-        conversation ? (
-          <ProvenanceBadge
-            tier={tierFor(conversation)}
-            detail={
-              tierFor(conversation) === 'executed'
-                ? 'This frame was produced by the runtime in your browser.'
-                : 'Seeded script replayed through the real runtime at bootstrap.'
-            }
-            tooltipSide="left"
-          />
-        ) : null
-      }
+      /* The tier badge deliberately lives in the Verdict group rather than the drawer header:
+         it is a focusable tooltip trigger, and as the header's first focusable it would be
+         auto-focused on open, leaving its tooltip covering the panel until you tabbed away. */
     >
       {frame && run ? (
         <div className="flex min-w-0 flex-col gap-6 pb-4">
@@ -108,6 +98,19 @@ export function DecisionTraceDrawer({
             title="Verdict"
             icon={<ScanSearch />}
             hint="The terminal disposition, and the code that says exactly why."
+            aside={
+              conversation ? (
+                <ProvenanceBadge
+                  tier={tierFor(conversation)}
+                  detail={
+                    tierFor(conversation) === 'executed'
+                      ? 'This frame was produced by the runtime in your browser.'
+                      : 'Seeded script replayed through the real runtime at bootstrap.'
+                  }
+                  tooltipSide="left"
+                />
+              ) : null
+            }
           >
             <div className="flex flex-col gap-3">
               {shopperText ? (
@@ -151,8 +154,10 @@ export function DecisionTraceDrawer({
                 {frame.objections.length > 0 ? (
                   <span className="flex flex-wrap items-center gap-1.5">
                     objections
-                    {frame.objections.map((o) => (
-                      <Mono key={o.label} title={`cues: ${o.matchedCues.join(', ')}`}>
+                    {/* The runtime can match one objection through several cues, so the label
+                        alone is not unique — index it. */}
+                    {frame.objections.map((o, i) => (
+                      <Mono key={`${o.label}-${i}`} title={`cues: ${o.matchedCues.join(', ')}`}>
                         {o.label}
                       </Mono>
                     ))}

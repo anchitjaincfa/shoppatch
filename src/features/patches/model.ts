@@ -17,6 +17,7 @@ import type {
   ApprovedCopy,
   ArticleTemplate,
   AuthoritativeProvenance,
+  BrainVersion,
   CopyId,
   EvalRun,
   FactInput,
@@ -25,6 +26,7 @@ import type {
   GapCluster,
   GapEvent,
   Patch,
+  PatchApproval,
   PatchStatus,
   PolicyTask,
   Provenance,
@@ -186,6 +188,70 @@ export function stagesFor(
         : 'nobody has signed this exact content',
     },
   ];
+}
+
+/**
+ * Does this run evaluate the patch AS IT IS NOW? `runEval` deliberately writes nothing back
+ * to the patch, so "evaluated" is not a status to read — it is this equality.
+ */
+export function evalSignsRevision(patch: Patch, run: EvalRun | null): boolean {
+  return run !== null && run.patchId === patch.id && run.patchRevision === patch.revision;
+}
+
+/**
+ * The approval that signs the CURRENT state, using the same predicate as preflight check 11:
+ * revision AND behaviour hash AND candidate AND its manifest hash AND the eval run AND its
+ * summary hash. Anything weaker would let a stale signature look current on screen while the
+ * store refuses the promotion — the worst possible split between what a merchant reads and
+ * what the system will do.
+ */
+export function approvalSigningCurrentState(
+  patch: Patch,
+  candidate: BrainVersion | null,
+  run: EvalRun | null,
+  approvals: readonly PatchApproval[]
+): PatchApproval | null {
+  if (!candidate || !run) return null;
+  return (
+    approvals.find(
+      (a) =>
+        a.patchId === patch.id &&
+        a.decision === 'approved' &&
+        a.patchRevision === patch.revision &&
+        a.behaviorHash === patch.behaviorHash &&
+        a.candidateVersionId === candidate.id &&
+        a.candidateManifestHash === candidate.manifestHash &&
+        a.evalRunId === run.id &&
+        a.evalSummaryHash === run.summaryHash
+    ) ?? null
+  );
+}
+
+/** Prior work this patch's current revision has already invalidated, for the staleness notice. */
+export interface StaleWork {
+  staleEval: EvalRun | null;
+  staleApprovals: PatchApproval[];
+  candidateStale: boolean;
+}
+
+export function staleWorkFor(
+  patch: Patch,
+  candidate: BrainVersion | null,
+  run: EvalRun | null,
+  approvals: readonly PatchApproval[]
+): StaleWork {
+  const compiledFrom = candidate?.compiledFromPatch ?? null;
+  return {
+    staleEval: run && !evalSignsRevision(patch, run) ? run : null,
+    staleApprovals: approvals.filter(
+      (a) => a.decision === 'approved' && a.patchRevision !== patch.revision
+    ),
+    candidateStale:
+      candidate !== null &&
+      (compiledFrom === null ||
+        compiledFrom.patchId !== patch.id ||
+        compiledFrom.patchRevision !== patch.revision),
+  };
 }
 
 export function unknownFactKeys(patch: Patch): FactKey[] {

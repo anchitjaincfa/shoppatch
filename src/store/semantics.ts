@@ -19,6 +19,9 @@
 import { ENGINE } from '@/core/engine-version';
 import { computeSummaryHash, summarizeResults } from '@/core/evals';
 import { canonicalHash } from '@/core/hash';
+// One definition, in core, so the authoritative check and the advisory mirror agree.
+import { productContentHash, projectFactSnapshot } from '@/core/snapshots';
+export { productContentHash, projectFactSnapshot };
 import type { IdFactory } from '@/core/ids';
 import { botRunId, gapId, iso, messageId, transitionId } from '@/core/ids';
 import { RuntimeManifestError, runTurn, valueHashScopes } from '@/core/runtime';
@@ -489,17 +492,6 @@ export function findFactByRef(facts: readonly PolicyFact[], ref: FactRef): Polic
  *
  * Returns null for a status that may never back a rendered answer.
  */
-export function projectFactSnapshot(row: PolicyFact): FactSnapshot | null {
-  if (row.status !== 'approved' && row.status !== 'superseded') return null;
-  return {
-    factId: row.id,
-    key: row.key,
-    revision: row.revision,
-    value: row.value,
-    valueHash: row.valueHash,
-    provenance: row.provenance,
-  };
-}
 
 /**
  * True when `valueHash` actually describes `value`.
@@ -522,12 +514,6 @@ export function isFactValueHashConsistent(fact: PolicyFact): boolean {
   return valueHashScopes(probe).includes(fact.valueHash);
 }
 
-/** ProductSnapshot.contentHash scope: canonical hash of the snapshot minus the hash itself. */
-export function productContentHash(product: ProductSnapshot): ContentHash {
-  const { contentHash: _ignored, ...spec } = product;
-  void _ignored;
-  return canonicalHash(spec);
-}
 
 // ═══════════════════════════ audit ═══════════════════════════
 

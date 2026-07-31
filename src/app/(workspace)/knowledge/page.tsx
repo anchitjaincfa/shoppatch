@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
-import { HardHat, Library } from 'lucide-react';
-import { PageHeader } from '@/components/shell/PageHeader';
-import { EmptyState } from '@/components/ui/EmptyState';
+import { KnowledgeWorkspace } from '@/features/knowledge/KnowledgeWorkspace';
+import { WorkspaceBoundary } from '@/features/knowledge/WorkspaceBoundary';
 
 export const metadata: Metadata = {
   title: 'Knowledge',
@@ -9,24 +8,13 @@ export const metadata: Metadata = {
 };
 
 /**
- * PLACEHOLDER. Replace the body below with the real feature; keep the
- * <PageHeader> contract (title / description / actions / provenance) so the
- * workspace keeps a single rhythm across pages.
+ * Client-only by construction: the ledger lives in IndexedDB, which does not exist during SSR,
+ * so the provider renders a loading phase on the server and hydrates into the real data.
  */
 export default function KnowledgePage() {
   return (
-    <>
-      <PageHeader
-        eyebrow={<><Library aria-hidden="true" className="mr-1.5 inline size-3.5 align-[-2px]" />Workspace</>}
-        title="Knowledge"
-        description="Attested policy facts, approved copy and the articles compiled from them."
-      />
-      <EmptyState
-        icon={<HardHat />}
-        title="Knowledge is under construction"
-        description="The fact ledger, provenance sources, revocation overlay and compiled article previews are being built by the knowledge team."
-        footnote="This page is a placeholder shipped with the app shell. Nothing here is computed yet, so nothing here is labelled Executed."
-      />
-    </>
+    <WorkspaceBoundary>
+      <KnowledgeWorkspace />
+    </WorkspaceBoundary>
   );
 }

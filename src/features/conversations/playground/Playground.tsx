@@ -276,11 +276,14 @@ export function Playground({ ctx, onOpenTrace, onOpenInExplorer }: PlaygroundPro
                 'disabled:cursor-not-allowed disabled:opacity-60'
               )}
             >
-              <span className="flex min-w-0 items-center gap-2">
-                <span className="truncate text-[0.8125rem] font-medium text-ink">
+              {/* w-full + min-w-0 is what lets `truncate` actually engage at 320px — without
+                  it the label sizes to its content and gets clipped by the card instead. */}
+              <span className="flex w-full min-w-0 items-center gap-2">
+                <span className="min-w-0 truncate text-[0.8125rem] font-medium text-ink">
                   &ldquo;{s.text}&rdquo;
                 </span>
                 <Badge
+                  className="shrink-0"
                   variant={
                     s.kind === 'abstains'
                       ? 'warn'

@@ -38,9 +38,9 @@ export function StatusGate({ status }: { status: WorkspaceStatus }) {
           </p>
         </div>
       </div>
-      <Skeleton className="h-40 w-full" />
+      <Skeleton shape="block" className="h-40 w-full" />
       <SkeletonText lines={3} />
-      <Skeleton className="h-64 w-full" />
+      <Skeleton shape="block" className="h-64 w-full" />
     </div>
   );
 }
