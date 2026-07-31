@@ -674,11 +674,37 @@ export function createWorkspaceController(
         const provided = coreProvideFact(patch, input.key, input.value, input.provenance, template);
         if (!provided.ok) return provided;
 
-        return store.updatePatch({
+        const saved = await store.updatePatch({
           patchId: patch.id,
           expectedRevision: patch.revision,
           mutate: () => provided.value,
         });
+        if (!saved.ok) return saved;
+
+        /**
+         * Close the question this answers.
+         *
+         * Choosing "I don't know yet" opens a PolicyTask — that is the whole point of making
+         * UNKNOWN a first-class outcome. Nothing was ever closing it again, so a merchant who
+         * came back and authorized the value still saw the task sitting open, which reads as
+         * "the product did not notice you did the thing it asked for".
+         *
+         * `resolvedFactId` stays null here on purpose: no PolicyFact exists yet. The answer
+         * lives on the patch until `compileCandidate` materializes it, and claiming a fact id
+         * that has not been minted would be a worse lie than leaving it empty.
+         */
+        const open = (await store.listPolicyTasks()).filter(
+          (t) => t.status === 'open' && t.factKey === input.key && t.raisedByPatchId === patch.id
+        );
+        for (const task of open) {
+          // Deliberately not fatal, and deliberately not reported as failure: the answer IS
+          // recorded, and the patch — not the task — is what gates promotion. Reporting
+          // failure here would tell the merchant their authorization did not take, which
+          // would be false. A task that fails to close simply stays open and visible, which
+          // is the honest degradation.
+          await store.upsertPolicyTask({ ...task, status: 'answered' });
+        }
+        return saved;
       });
     },
 

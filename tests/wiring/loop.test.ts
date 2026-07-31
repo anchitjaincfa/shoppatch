@@ -201,6 +201,14 @@ describe('the whole loop, driven through WorkspaceActions', () => {
     );
     expect(provided.factInputs.find((i) => i.key === key)!.status).toBe('provided');
 
+    // ★ answering the question CLOSES it. Nothing used to, so a merchant who came back and
+    //   authorized the value still saw the task sitting open — which reads as the product
+    //   not noticing they did the thing it asked for.
+    expect(
+      snapshot().policyTasks.find((t) => t.id === taskId)!.status,
+      'authorizing a value must answer the task it was raised for'
+    ).toBe('answered');
+
     // (c) ★ and can WITHDRAW it. This is what the UI's "Withdraw — I don't know yet" means.
     //     It used to be impossible: the action called `openPolicyTask`, which refuses a
     //     provided input, so the only reachable transition was one-way into an answer.
@@ -213,11 +221,18 @@ describe('the whole loop, driven through WorkspaceActions', () => {
     expect(withdrawn.status).toBe('awaiting_facts');
     // A candidate compiled from a withdrawn answer must not survive the withdrawal.
     expect(withdrawn.candidateVersionId).toBeNull();
-    // And toggling must not accumulate duplicate tasks for one question.
-    expect(
-      snapshot().policyTasks.filter((t) => t.raisedByPatchId === patchId && t.factKey === key)
-        .length
-    ).toBe(1);
+    // Exactly ONE question is open at a time — toggling must not accumulate duplicates.
+    const forKey = snapshot().policyTasks.filter(
+      (t) => t.raisedByPatchId === patchId && t.factKey === key
+    );
+    expect(forKey.filter((t) => t.status === 'open')).toHaveLength(1);
+
+    // But the ANSWERED one is not reopened or overwritten. Asked → answered → asked again is
+    // three real events, and flattening them into one row would erase the fact that somebody
+    // authorized a value and then thought better of it — which is exactly the history a
+    // policy question exists to keep.
+    expect(forKey.filter((t) => t.status === 'answered')).toHaveLength(1);
+    expect(forKey).toHaveLength(2);
   });
 
   it('5. the merchant authorizes every required answer, with provenance', async () => {
