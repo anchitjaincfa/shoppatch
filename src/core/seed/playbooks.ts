@@ -183,8 +183,14 @@ export const INTERNATIONAL_SHIPPING_OBJECTION: ObjectionSpec = {
     'montreal',
     'ontario',
     'quebec',
-    'uk',
-    'u k',
+    // NOT bare 'uk': "whats a uk 8 in your sizing" is a size-conversion question, and filing it
+    // under the international-shipping cluster would corrupt the one cluster the demo is about.
+    'to the uk',
+    'in the uk',
+    'from the uk',
+    'uk address',
+    'uk shipping',
+    'ship to uk',
     'united kingdom',
     'great britain',
     'britain',
@@ -430,6 +436,13 @@ export const PLAYBOOKS: Playbook[] = [
           'sale',
           'deal',
           'price match',
+          'will you match',
+          'match it',
+          'a code',
+          'buy two',
+          'buy 2',
+          'two pairs',
+          'bulk',
           'student discount',
         ],
         requiredFactKey: FACT_KEYS.discountAuthority,
@@ -443,9 +456,6 @@ export const PLAYBOOKS: Playbook[] = [
           'run wide',
           'true to size',
           'between sizes',
-          'half size',
-          'size up',
-          'size down',
           'wide feet',
           'narrow feet',
           // Added during calibration: real fit-uncertainty phrasings from the corpus that were
@@ -564,7 +574,21 @@ export const PLAYBOOKS: Playbook[] = [
       // that flow only, and "can I return it from Ireland?" must abstain either way.
       INTERNATIONAL_SHIPPING_OBJECTION,
     ],
-    requireSlotsBeforeRecommend: [SLOT_NAMES.returnReason],
+    /**
+     * ★ CALIBRATION NOTE — deliberately EMPTY, and the emptiness is meaningful.
+     *
+     * `requireSlotsBeforeRecommend` gates step (c) CLARIFY and step (d) PRODUCT. Declaring
+     * `return_reason` here made the plainest returns question in the corpus — "how long do i
+     * have to return something" — come back as "what's the reason for sending it back?"
+     * instead of the 30-day fact, and it armed the CATALOG matcher on a returns conversation,
+     * which could only ever end in recommending a shoe to someone trying to send one back.
+     *
+     * This playbook's job is objections and escalation, not qualification: the two slots stay
+     * declared (they are still extracted and still shown in the trace) but nothing is gated on
+     * them. The shoe playbook is where qualification belongs, and it still requires size and
+     * surface before it will recommend anything.
+     */
+    requireSlotsBeforeRecommend: [],
     escalationTriggers: [ORDER_PROBLEM, LEGAL_OR_CHARGEBACK],
   },
 ];

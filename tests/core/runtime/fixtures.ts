@@ -135,6 +135,7 @@ export const SLOTS = {
   countries: templateSlot('countries'),
   fee: templateSlot('fee'),
   duration: templateSlot('duration'),
+  discountPolicy: templateSlot('discountPolicy'),
 } as const;
 
 export const TEMPLATE_IDS = {
@@ -198,8 +199,13 @@ export const TEMPLATES: ArticleTemplate[] = [
     id: TEMPLATE_IDS.promo,
     name: 'Promotions',
     topic: 'promotions',
-    nodes: [{ kind: 'copy', copyId: COPY_IDS.promoIntro }],
-    factSlots: [],
+    // The copy makes a discount commitment, so the template renders the fact that backs it
+    // immediately after — adjacency is what the grounding screen looks for.
+    nodes: [
+      { kind: 'copy', copyId: COPY_IDS.promoIntro },
+      { kind: 'fact', slot: SLOTS.discountPolicy },
+    ],
+    factSlots: [{ slot: SLOTS.discountPolicy, accepts: ['text'] }],
     productSlots: [],
   },
 ];
@@ -214,12 +220,14 @@ export const FACT_KEYS = {
   warrantyLength: factKey('warranty.length'),
   /** Deliberately absent — the discount guardrail therefore never authorizes. */
   discountAuthority: factKey('discount.authority'),
+  discountPolicy: factKey('discount.policy'),
 } as const;
 
 export const FACT_IDS = {
   returnsWindow: factId('fact_returns_window'),
   shippingInternational: factId('fact_shipping_international'),
   shippingFee: factId('fact_shipping_fee'),
+  discountPolicy: factId('fact_discount_policy'),
 } as const;
 
 function snapshot(id: FactId, key: string, revision: number, value: FactValue): FactSnapshot {
@@ -245,6 +253,10 @@ export const FACTS: FactSnapshot[] = [
     amountCents: 1200,
     currency: 'USD',
     freeAboveCents: 7500,
+  }),
+  snapshot(FACT_IDS.discountPolicy, 'discount.policy', 1, {
+    type: 'text',
+    value: 'approved codes are applied at checkout',
   }),
 ];
 
@@ -308,7 +320,7 @@ export const ARTICLES: KbArticle[] = [
     'promotions',
     ['promo', 'coupon', 'voucher', 'code'],
     TEMPLATE_IDS.promo,
-    {}
+    { [SLOTS.discountPolicy]: FACT_KEYS.discountPolicy }
   ),
 ];
 
@@ -341,6 +353,28 @@ function product(
     revision,
   };
   return { ...base, contentHash: canonicalHash(base) };
+}
+
+/**
+ * Edit a product the way a compiler would: recompute `contentHash` over the new content.
+ * Tests that change a price or a stock level MUST go through this, because a snapshot whose
+ * hash no longer describes it is now rejected — which is the point of the integrity check.
+ */
+export function reviseProduct(
+  base: ProductSnapshot,
+  changes: Partial<Omit<ProductSnapshot, 'contentHash'>>
+): ProductSnapshot {
+  const { contentHash: _dropped, ...rest } = base;
+  const next = { ...rest, ...changes };
+  return { ...next, contentHash: canonicalHash(next) };
+}
+
+/** Change content WITHOUT re-signing it — the tamper the integrity check exists to catch. */
+export function tamperProduct(
+  base: ProductSnapshot,
+  changes: Partial<Omit<ProductSnapshot, 'contentHash'>>
+): ProductSnapshot {
+  return { ...base, ...changes };
 }
 
 export const PRODUCTS: ProductSnapshot[] = [

@@ -192,7 +192,9 @@ export const KB_ARTICLES: KbArticle[] = [
       'defect',
       'defective',
       'fell apart',
+      'came off',
       'seam',
+      'sole',
       'covered',
       'repair',
       'jacket',
@@ -214,17 +216,18 @@ export const KB_ARTICLES: KbArticle[] = [
       'sizing',
       'fit',
       'fits',
-      'run small',
-      'run big',
-      'run narrow',
+      'runs small',
+      'runs big',
+      'runs narrow',
       'true to size',
       'wide',
       'narrow',
       'toe box',
-      'half size',
-      'size up',
-      'size down',
-      'kids sizes',
+      'midfoot',
+      // 'half size' / 'size up' / 'size down' are NOT keywords: they gave this article a higher
+      // 'size' term frequency than the EXCHANGE article for "can i swap these for a half size
+      // up", so a swap request was answered with fit advice. The fit-uncertainty objection cues
+      // still carry the phrasings that genuinely mean "I'm unsure about fit".
     ],
     templateId: TEMPLATE_IDS.sizingGuidance,
     factBindings: {

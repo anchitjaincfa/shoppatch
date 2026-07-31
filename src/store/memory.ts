@@ -30,7 +30,6 @@ import type {
   Conversation,
   ConversationId,
   ConversationState,
-  DemoWorkspaceStore,
   Deployment,
   DeploymentCommand,
   DeploymentTransition,
@@ -88,6 +87,7 @@ import {
   planStartConversation,
   planUpdatePatch,
   planUpsertPolicyTask,
+  plannedWrites,
   READS,
   resolveApprovedFactFrom,
   seedWrites,
@@ -97,6 +97,7 @@ import {
   type PromoteResult,
   type RecordChatTurnInput,
   type RecordChatTurnResult,
+  type ShopPatchStore,
   type StoreOptions,
   type StoreSeed,
   type TableName,
@@ -105,7 +106,7 @@ import {
 
 const clone = <T>(value: T): T => structuredClone(value);
 
-export class MemoryWorkspaceStore implements DemoWorkspaceStore {
+export class MemoryWorkspaceStore implements ShopPatchStore {
   readonly context: StoreContext;
 
   private readonly seed: StoreSeed;
@@ -164,11 +165,11 @@ export class MemoryWorkspaceStore implements DemoWorkspaceStore {
   ): Promise<OpResult<T>> {
     return this.serialize(() => {
       const planned = planner(this.snapshot(declared));
-      // Applying a plan cannot fail, so "all writes or none" is structural here.
-      if (planned.ok) {
-        for (const write of planned.writes) {
-          this.table(write.table).set(write.key, clone(write.record));
-        }
+      // `plannedWrites` yields the full write set on success and ONLY the idempotency
+      // record on failure — it throws if a rejected plan tries to touch a domain table.
+      // Applying cannot fail, so "all writes or none" is structural here.
+      for (const write of plannedWrites(planned)) {
+        this.table(write.table).set(write.key, clone(write.record));
       }
       return clone(toOpResult(planned));
     });

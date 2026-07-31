@@ -49,8 +49,11 @@ export {
   firstFailure,
   gapReasonForFailure,
   isValueHashConsistent,
+  isRenderableFactValue,
+  requiredFactSlots,
   resolveArticleFacts,
   selectSnapshot,
+  MAX_FACT_TEXT_LENGTH,
   valueHashScopes,
   UNBOUND_FACT_KEY,
   type FactFailure,
@@ -70,7 +73,31 @@ export {
   type ObjectionMatch,
   type EscalationMatch,
 } from './intent';
-export { matchProducts, type ProductMatch } from './products';
+export {
+  matchProducts,
+  preservesSubstitutionInvariants,
+  productDefect,
+  productContentHashScopes,
+  isProductContentHashConsistent,
+  type ProductMatch,
+  type SubstitutionPolicy,
+} from './products';
+export {
+  CLAIM_TOPICS,
+  MAX_RENDERABLE_TEXT_LENGTH,
+  SKU_PATTERN,
+  findClaims,
+  findUngroundedClaims,
+  screenProductText,
+  type ClaimFinding,
+  type ClaimTopic,
+} from './claims';
+export {
+  manifestErrors,
+  validateManifest,
+  type ManifestIssue,
+  type ManifestIssueCode,
+} from './validate';
 export { applyGuardrails, armedEscalationTriggerIds, type GuardrailVerdict } from './guardrails';
 export { actsForAction, deriveActs } from './acts';
 

@@ -9,11 +9,14 @@
 
 import { ENGINE } from '@/core/engine-version';
 import { canonicalHash } from '@/core/hash';
+import { computeSummaryHash, summarizeResults } from '@/core/evals';
 import {
   actorId,
   analysisRunId,
+  articleId,
   botId,
   clusterId,
+  copyId,
   conversationId,
   evalRunId,
   factId,
@@ -22,6 +25,7 @@ import {
   idempotencyKey,
   iso,
   patchId,
+  playbookId,
   scenarioId,
   suiteId,
   suiteVersionId,
@@ -40,8 +44,8 @@ import type {
   ContentHash,
   Conversation,
   DecisionFrame,
+  EvalResult,
   EvalRun,
-  EvalSummary,
   FactKey,
   FactSnapshot,
   FactValue,
@@ -110,18 +114,83 @@ export const ATTESTATION: AuthoritativeProvenance = {
 
 // ── manifests & versions ─────────────────────────────────────────────────────
 
+/**
+ * A runnable manifest. The store now DECIDES turns rather than recording a caller's frame,
+ * so fixtures have to give the runtime something real to work with: approved copy for the
+ * abstention and escalation paths, a template, an article bound to a fact, and the fact
+ * snapshot itself. Small, but genuinely exercised end to end.
+ *
+ * With this manifest the runtime answers "what is your return window" from the article,
+ * abstains with 'below_threshold' on an unrelated question, and escalates on "manager".
+ */
+export const RETURNS_WINDOW_KEY = 'returns.window';
+
 export function makeManifest(facts: FactSnapshot[] = []): BrainManifest {
   return {
-    templates: [],
-    copy: [],
-    articles: [],
+    templates: [
+      {
+        id: templateId('tpl_policy'),
+        name: 'policy answer',
+        topic: 'returns',
+        nodes: [
+          { kind: 'copy', copyId: copyId('copy.policy.returns_intro') },
+          { kind: 'fact', slot: templateSlot('window') },
+        ],
+        factSlots: [{ slot: templateSlot('window'), accepts: ['window'] }],
+        productSlots: [],
+      },
+    ],
+    copy: [
+      { id: copyId('copy.fallback.generic'), text: 'I do not want to guess on that.' },
+      { id: copyId('copy.escalation.handoff'), text: 'Let me get a human to help.' },
+      { id: copyId('copy.policy.returns_intro'), text: 'Our return window is ' },
+    ],
+    articles: [
+      {
+        id: articleId('art_returns'),
+        workspaceId: WORKSPACE_ID,
+        title: 'Return window',
+        topic: 'returns',
+        keywords: ['return', 'returns', 'window', 'refund'],
+        templateId: templateId('tpl_policy'),
+        factBindings: { [templateSlot('window')]: factKey(RETURNS_WINDOW_KEY) },
+        createdAt: at(0),
+      },
+    ],
     facts,
     products: [],
-    playbooks: [],
+    playbooks: [
+      {
+        id: playbookId('pb_general'),
+        name: 'general',
+        goal: 'help the shopper',
+        triggerIntents: ['general'],
+        requiredSlots: [],
+        knownObjections: [],
+        requireSlotsBeforeRecommend: [],
+        escalationTriggers: [
+          { id: 'esc_manager', cues: ['manager', 'human'], reason: 'asked for a manager' },
+        ],
+      },
+    ],
     guardrails: [],
-    retrieval: { answerThreshold: 0.5, ambiguityMargin: 0.1, k1: 1.2, b: 0.75 },
+    retrieval: { answerThreshold: 0.1, ambiguityMargin: 0.05, k1: 1.2, b: 0.75 },
     engine: ENGINE,
   };
+}
+
+/** Messages whose runtime outcome this fixture set relies on. */
+export const ANSWERABLE_QUESTION = 'what is your return window';
+export const UNANSWERABLE_QUESTION = 'do you ship to antarctica';
+export const ESCALATING_QUESTION = 'can I speak to a manager';
+
+/** The fact the seed manifest's article binds, and which the seed store already contains. */
+export function returnsWindowFact(days = 30) {
+  return makeApprovedFact({
+    key: RETURNS_WINDOW_KEY,
+    revision: 1,
+    value: { type: 'window', days },
+  });
 }
 
 export function makeVersion(input: {
@@ -150,7 +219,13 @@ export function makeVersion(input: {
   };
 }
 
-export const SEED_VERSION = makeVersion({ id: 'ver_seed', label: 'seed', createdAt: at(0) });
+/** The seed version embeds the returns fact, so the seeded bot can actually answer. */
+export const SEED_VERSION = makeVersion({
+  id: 'ver_seed',
+  label: 'seed',
+  createdAt: at(0),
+  manifest: makeManifest([snapshotOf(returnsWindowFact())]),
+});
 
 export const WORKSPACE = {
   id: WORKSPACE_ID,
@@ -171,6 +246,31 @@ export const BOT: Bot = {
 
 export function makeSeed(): StoreSeed {
   return { workspace: { ...WORKSPACE }, bot: { ...BOT }, primaryVersion: SEED_VERSION };
+}
+
+// ── a SECOND tenant, for isolation tests ─────────────────────────────────────
+
+export const OTHER_WORKSPACE_ID = workspaceId('ws_other');
+export const OTHER_BOT_ID = botId('bot_other');
+
+export const OTHER_CONTEXT: StoreContext = {
+  workspaceId: OTHER_WORKSPACE_ID,
+  botId: OTHER_BOT_ID,
+  actor: ACTOR,
+};
+
+export function makeOtherSeed(): StoreSeed {
+  const primaryVersion: BrainVersion = {
+    ...SEED_VERSION,
+    id: versionId('ver_other_seed'),
+    workspaceId: OTHER_WORKSPACE_ID,
+    botId: OTHER_BOT_ID,
+  };
+  return {
+    workspace: { ...WORKSPACE, id: OTHER_WORKSPACE_ID, name: 'Other Workspace', slug: 'other' },
+    bot: { ...BOT, id: OTHER_BOT_ID, workspaceId: OTHER_WORKSPACE_ID },
+    primaryVersion,
+  };
 }
 
 // ── facts ────────────────────────────────────────────────────────────────────
@@ -389,18 +489,29 @@ export function makePatch(input: {
   };
 }
 
-export function makeEvalSummary(regressed: ScenarioId[] = []): EvalSummary {
+/** Per-scenario truth table. The summary is DERIVED from it, never asserted alongside it. */
+export interface ScenarioOutcome {
+  id: string;
+  basePassed: boolean;
+  candidatePassed: boolean;
+}
+
+function evalResult(id: string, variant: 'base' | 'candidate', passed: boolean): EvalResult {
   return {
-    totalScenarios: 3,
-    basePassCount: 2,
-    candidatePassCount: regressed.length > 0 ? 2 : 3,
-    fixedScenarioIds: [scenarioId('scn_gap')],
-    regressedScenarioIds: regressed,
-    unchangedPassScenarioIds: [scenarioId('scn_stable')],
-    unchangedFailScenarioIds: [],
+    scenarioId: scenarioId(id),
+    variant,
+    frames: [],
+    assertionResults: [],
+    passed,
   };
 }
 
+/**
+ * Builds an EvalRun the way the real evaluator would: results first, then the partition and
+ * the summary hash derived from them via '@/core/evals'. The store rejects any run whose
+ * summary does not follow from its own results, so a fixture that fabricated a clean
+ * summary would simply be refused — which is the point.
+ */
 export function makeEvalRun(input: {
   id: string;
   patchId: string;
@@ -408,9 +519,34 @@ export function makeEvalRun(input: {
   base: RuntimeSnapshotRef;
   candidate: RuntimeSnapshotRef;
   regressed?: ScenarioId[];
+  scenarios?: ScenarioOutcome[];
+  suiteVersionId?: string;
+  suiteContentHash?: ContentHash;
   createdAt?: Iso8601;
 }): EvalRun {
-  const summary = makeEvalSummary(input.regressed ?? []);
+  const scenarios: ScenarioOutcome[] = input.scenarios ?? [
+    { id: 'scn_stable', basePassed: true, candidatePassed: true },
+    { id: 'scn_gap', basePassed: false, candidatePassed: true },
+    ...(input.regressed ?? []).map((id) => ({
+      id: String(id),
+      basePassed: true,
+      candidatePassed: false,
+    })),
+  ];
+
+  const results: EvalResult[] = [
+    ...scenarios.map((s) => evalResult(s.id, 'base', s.basePassed)),
+    ...scenarios.map((s) => evalResult(s.id, 'candidate', s.candidatePassed)),
+  ];
+  const summary = summarizeResults(
+    scenarios.map((s) => scenarioId(s.id)),
+    new Map(scenarios.map((s) => [scenarioId(s.id), s.basePassed])),
+    new Map(scenarios.map((s) => [scenarioId(s.id), s.candidatePassed]))
+  );
+
+  const suiteVersion = suiteVersionId(input.suiteVersionId ?? 'sv_1');
+  const suiteContentHash = input.suiteContentHash ?? canonicalHash({ suite: 'sv_1' });
+
   return {
     id: evalRunId(input.id),
     workspaceId: WORKSPACE_ID,
@@ -419,12 +555,19 @@ export function makeEvalRun(input: {
     patchRevision: input.patchRevision,
     base: input.base,
     candidate: input.candidate,
-    suiteVersionId: suiteVersionId('sv_1'),
-    suiteContentHash: canonicalHash({ suite: 'sv_1' }),
+    suiteVersionId: suiteVersion,
+    suiteContentHash,
     engine: ENGINE,
-    results: [],
+    results,
     summary,
-    summaryHash: canonicalHash(summary),
+    summaryHash: computeSummaryHash({
+      base: input.base,
+      candidate: input.candidate,
+      suiteVersionId: suiteVersion,
+      suiteContentHash,
+      summary,
+      results,
+    }),
     createdAt: input.createdAt ?? at(0),
   };
 }

@@ -31,6 +31,8 @@ import type {
 } from '@/core/types';
 import { segmentId } from '@/core/ids';
 import { RuntimeManifestError } from './errors';
+import { productDefect } from './products';
+import { isRenderableFactValue } from './facts';
 
 export interface RenderContext {
   /** CopyId -> approved copy. Built once per turn from the manifest. */
@@ -81,6 +83,14 @@ function renderNode(node: RenderNode, ctx: RenderContext, index: number): Render
           `fact node for slot '${node.slot}' rendered without a resolved FactSnapshot`
         );
       }
+      // A text-valued fact is the one merchant-authored string this renderer emits. It is
+      // always citation-bearing (the source below is inseparable from the text), and it is
+      // still held to a shape — see isRenderableFactValue.
+      if (!isRenderableFactValue(snapshot.value)) {
+        throw new RuntimeManifestError(
+          `fact '${snapshot.factId}' has a value that is not safe to render`
+        );
+      }
       return {
         id,
         source: { kind: 'fact', citation: citationOf(snapshot) },
@@ -93,6 +103,13 @@ function renderNode(node: RenderNode, ctx: RenderContext, index: number): Render
         throw new RuntimeManifestError(
           `product node for slot '${node.slot}' rendered without a bound ProductSnapshot`
         );
+      }
+      // Independent of whatever the decision policy screened: a product segment carries
+      // provenance but NO FactCitation, so an untrustworthy snapshot or a title making a policy
+      // commitment must never reach a shopper through this path either.
+      const defect = productDefect(product);
+      if (defect !== null) {
+        throw new RuntimeManifestError(`product '${product.id}' is not renderable: ${defect}`);
       }
       return {
         id,

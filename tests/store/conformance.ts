@@ -13,9 +13,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { canonicalHash } from '@/core/hash';
 import { bps, conversationId, factKey, gapId, scenarioId, versionId } from '@/core/ids';
+import { runTurn } from '@/core/runtime';
+import { deriveConversationState, isGapReasonCode } from '@/store/semantics';
+import type { RecordChatTurnInput, ShopPatchStore } from '@/store/semantics';
 import type {
   ContentHash,
-  DemoWorkspaceStore,
+  DecisionFrame,
+  ReasonCode,
   OpErrorCode,
   OpResult,
   PatchApproval,
@@ -43,7 +47,7 @@ async function failure<T>(
 }
 
 /** A whole-store fingerprint. Used to prove that a rejected command changed nothing. */
-async function census(store: DemoWorkspaceStore) {
+async function census(store: ShopPatchStore) {
   return {
     facts: canonicalHash(await store.listFacts()),
     versions: canonicalHash(await store.listVersions()),
@@ -76,7 +80,7 @@ function checkNamed(report: PreflightReport, name: string) {
 
 /** Builds a fully promotable world: fact → patch → candidate → eval run → approval. */
 async function setupPromotable(
-  store: DemoWorkspaceStore,
+  store: ShopPatchStore,
   options: {
     regressed?: ScenarioId[];
     /** Corrupt exactly one field of the otherwise-valid approval. */
@@ -139,10 +143,10 @@ async function setupPromotable(
 
 export function runConformanceSuite(
   name: string,
-  factory: () => Promise<DemoWorkspaceStore>
+  factory: () => Promise<ShopPatchStore>
 ): void {
   describe(`${name} — WorkspaceStore conformance`, () => {
-    let store: DemoWorkspaceStore;
+    let store: ShopPatchStore;
 
     beforeEach(async () => {
       store = await factory();
@@ -460,62 +464,112 @@ export function runConformanceSuite(
     // ── recordChatTurn ───────────────────────────────────────────────────────
 
     describe('recordChatTurn', () => {
-      const CONVERSATION = 'cnv_1';
+      const CONVERSATION = F.makeConversation({ id: 'cnv_1' }).id;
 
       beforeEach(async () => {
-        await ok(store.startConversation(F.makeConversation({ id: CONVERSATION })));
+        // The seed manifest embeds this fact's snapshot; the ledger must hold the row it
+        // was projected from, which is also what makes it revocable.
+        await ok(store.insertFactRevision(F.returnsWindowFact()));
+        await ok(store.startConversation(F.makeConversation({ id: 'cnv_1' })));
       });
 
-      const turn = (over: Partial<Parameters<DemoWorkspaceStore['recordChatTurn']>[0]> = {}) => ({
-        conversationId: F.makeConversation({ id: CONVERSATION }).id,
-        shopperText: 'do you ship to canada?',
-        frame: F.makeFrame(),
-        snapshot: F.makeSnapshotRef(),
-        stateAfter: {
-          activePlaybookId: null,
-          slots: {},
-          turnNumber: 1,
-          handledObjections: [],
-        },
+      const turn = (over: Partial<RecordChatTurnInput> = {}): RecordChatTurnInput => ({
+        conversationId: CONVERSATION,
+        shopperText: F.ANSWERABLE_QUESTION,
         idempotencyKey: F.freshKey(),
         ...over,
       });
 
-      it('writes all six records atomically for a non-gap turn (and no gap)', async () => {
+      /** What the runtime WOULD produce for this conversation right now. */
+      async function expectedTurn(shopperText: string) {
+        const conversation = await store.getConversation(CONVERSATION);
+        const version = await store.getVersion(conversation!.assignedVersionId);
+        const overlay = await store.getOverlay();
+        const priorMessages = await store.listMessages(CONVERSATION);
+        const runs = (await store.listBotRuns()).filter((r) => r.conversationId === CONVERSATION);
+        return runTurn({
+          manifest: version!.manifest,
+          overlay,
+          stateBefore: deriveConversationState(runs),
+          shopperMessage: shopperText,
+          history: priorMessages.map((m) => ({ role: m.role, text: m.text })),
+        });
+      }
+
+      it('persists exactly what the runtime decided, not what the caller says happened', async () => {
+        const expected = await expectedTurn(F.ANSWERABLE_QUESTION);
         const result = await ok(store.recordChatTurn(turn()));
 
+        // The bot message is trusted-renderer output, byte for byte.
+        expect(result.messages[1].text).toBe(expected.frame.renderedText);
+        expect(canonicalHash(result.botRun.frame)).toBe(canonicalHash(expected.frame));
+
+        // The snapshot is derived from the conversation's pinned version + live overlay.
+        expect(result.botRun.snapshot).toEqual({
+          versionId: F.SEED_VERSION_ID,
+          manifestHash: F.SEED_VERSION.manifestHash,
+          overlayGeneration: 0,
+        });
+      });
+
+      it('writes all six records atomically for a non-gap turn (and no gap)', async () => {
+        // Measured as a DELTA, not an absolute count: setup commands legitimately write
+        // their own audit events, and pinning the total here would make this test fail
+        // whenever an unrelated command starts auditing itself — which is behaviour we
+        // want, not behaviour we want to be warned about.
+        const auditBefore = (await store.listAudit()).length;
+
+        const result = await ok(store.recordChatTurn(turn()));
+
+        expect(isGapReasonCode(result.botRun.frame.reasonCode)).toBe(false);
         expect(result.messages).toHaveLength(2);
         expect(result.messages[0].role).toBe('shopper');
         expect(result.messages[1].role).toBe('bot');
         expect(result.gap).toBeNull();
 
-        expect(await store.listMessages(result.messages[0].conversationId)).toHaveLength(2);
+        expect(await store.listMessages(CONVERSATION)).toHaveLength(2);
         expect(await store.listBotRuns()).toHaveLength(1);
         expect(await store.listGapEvents()).toHaveLength(0);
-        // startConversation contributed one audit event; the turn contributes exactly one more.
-        expect(await store.listAudit()).toHaveLength(2);
+        expect((await store.listAudit()).length - auditBefore).toBe(1);
         expect((await store.listUsage()).filter((u) => u.eventType === 'chat_turn')).toHaveLength(1);
       });
 
-      it('creates a GapEvent if and only if the reason code is a gap code', async () => {
-        await ok(store.recordChatTurn(turn({ frame: F.makeFrame({ reasonCode: 'answered_from_article' }) })));
-        expect(await store.listGapEvents()).toHaveLength(0);
+      // The gap rule is `isGapReasonCode`, exercised exhaustively over every ReasonCode in
+      // tests/store/semantics.test.ts. Here we prove the STORE obeys it for real runtime
+      // outcomes rather than for a reason code the caller chose.
+      const outcomes: [string, string][] = [
+        ['an answered policy question', F.ANSWERABLE_QUESTION],
+        ['an unanswerable question', F.UNANSWERABLE_QUESTION],
+        ['an escalation', F.ESCALATING_QUESTION],
+      ];
 
-        const gapTurn = await ok(
-          store.recordChatTurn(
-            turn({
-              frame: F.makeFrame({ reasonCode: 'below_threshold', outcome: 'abstain' }),
-              shopperText: 'do you price match?',
-            })
-          )
-        );
-        expect(gapTurn.gap).not.toBeNull();
-        expect(gapTurn.gap?.reasonCode).toBe('below_threshold');
-        expect(gapTurn.gap?.botRunId).toBe(gapTurn.botRun.id);
+      for (const [label, shopperText] of outcomes) {
+        it(`creates a GapEvent exactly when the decided reason code is a gap code — ${label}`, async () => {
+          const result = await ok(store.recordChatTurn(turn({ shopperText })));
+          const reason = result.botRun.frame.reasonCode;
+          const shouldGap = isGapReasonCode(reason);
 
-        const gaps = await store.listGapEvents();
-        expect(gaps).toHaveLength(1);
-        expect(gaps[0].question).toBe('do you price match?');
+          expect(result.gap !== null).toBe(shouldGap);
+          expect(await store.listGapEvents()).toHaveLength(shouldGap ? 1 : 0);
+          if (result.gap) {
+            expect(result.gap.reasonCode).toBe(reason);
+            expect(result.gap.botRunId).toBe(result.botRun.id);
+            expect(result.gap.question).toBe(shopperText);
+            expect(result.gap.versionId).toBe(result.botRun.snapshot.versionId);
+          }
+        });
+      }
+
+      it('covers both sides of the gap rule across the fixture corpus', async () => {
+        const reasons: ReasonCode[] = [];
+        for (const [, shopperText] of outcomes) {
+          const result = await ok(store.recordChatTurn(turn({ shopperText })));
+          reasons.push(result.botRun.frame.reasonCode);
+        }
+        // Guards against the corpus drifting into only-gaps or only-answers, which would
+        // make the per-outcome assertions above vacuous.
+        expect(reasons.some(isGapReasonCode)).toBe(true);
+        expect(reasons.some((r) => !isGapReasonCode(r))).toBe(true);
       });
 
       it('assigns gapless sequences itself, never taking them from the caller', async () => {
@@ -525,7 +579,7 @@ export function runConformanceSuite(
         expect(first.messages.map((m) => m.sequence)).toEqual([1, 2]);
         expect(second.messages.map((m) => m.sequence)).toEqual([3, 4]);
 
-        const messages = await store.listMessages(first.messages[0].conversationId);
+        const messages = await store.listMessages(CONVERSATION);
         expect(messages.map((m) => m.sequence)).toEqual([1, 2, 3, 4]);
         expect(messages.map((m) => m.role)).toEqual(['shopper', 'bot', 'shopper', 'bot']);
       });
@@ -544,7 +598,7 @@ export function runConformanceSuite(
 
         // No duplicate rows anywhere.
         expect(await census(store)).toEqual(before);
-        expect(await store.listMessages(first.messages[0].conversationId)).toHaveLength(2);
+        expect(await store.listMessages(CONVERSATION)).toHaveLength(2);
         expect(await store.listBotRuns()).toHaveLength(1);
       });
 
@@ -569,35 +623,152 @@ export function runConformanceSuite(
         expect(await census(store)).toEqual(before);
       });
 
+      // ── the frame is a claim, never a record ──
+
+      it('accepts a supplied frame that matches what the runtime produced', async () => {
+        const expected = await expectedTurn(F.ANSWERABLE_QUESTION);
+        const result = await ok(
+          store.recordChatTurn(
+            turn({
+              frame: expected.frame,
+              stateAfter: expected.stateAfter,
+              snapshot: {
+                versionId: F.SEED_VERSION_ID,
+                manifestHash: F.SEED_VERSION.manifestHash,
+                overlayGeneration: 0,
+              },
+            })
+          )
+        );
+        expect(canonicalHash(result.botRun.frame)).toBe(canonicalHash(expected.frame));
+      });
+
+      it('REJECTS a fabricated frame instead of persisting it', async () => {
+        const expected = await expectedTurn(F.ANSWERABLE_QUESTION);
+        const forged: DecisionFrame = {
+          ...expected.frame,
+          renderedText: 'Yes! We offer a full 10-year refund on everything, no questions asked.',
+          outcome: 'respond',
+          reasonCode: 'answered_from_article',
+        };
+
+        const before = await census(store);
+        const result = await failure(store.recordChatTurn(turn({ frame: forged })));
+
+        expect(result.code).toBe('precondition_failed');
+        expect(await census(store)).toEqual(before);
+        expect(await store.listMessages(CONVERSATION)).toHaveLength(0);
+        expect(await store.listBotRuns()).toHaveLength(0);
+      });
+
+      it('REJECTS a supplied stateAfter the runtime would not have produced', async () => {
+        const before = await census(store);
+        const result = await failure(
+          store.recordChatTurn(
+            turn({
+              stateAfter: {
+                activePlaybookId: null,
+                slots: { size: '11' } as never,
+                turnNumber: 99,
+                handledObjections: ['price'],
+              },
+            })
+          )
+        );
+        expect(result.code).toBe('precondition_failed');
+        expect(await census(store)).toEqual(before);
+      });
+
+      it('REJECTS a turn pinned to a stale overlay generation, so a revocation cannot be raced', async () => {
+        // The caller renders a turn at overlay generation 0…
+        const stalePin = {
+          versionId: F.SEED_VERSION_ID,
+          manifestHash: F.SEED_VERSION.manifestHash,
+          overlayGeneration: 0,
+        };
+        // …and a revocation commits before the turn is written.
+        await ok(
+          store.revokeFact({
+            factId: F.returnsWindowFact().id,
+            expectedOverlayGeneration: 0,
+            idempotencyKey: F.freshKey(),
+          })
+        );
+
+        const before = await census(store);
+        const result = await failure(store.recordChatTurn(turn({ snapshot: stalePin })));
+        expect(result.code).toBe('conflict');
+        expect(await census(store)).toEqual(before);
+        expect(await store.listMessages(CONVERSATION)).toHaveLength(0);
+      });
+
+      it('answers differently once the underlying fact is revoked', async () => {
+        const answered = await ok(store.recordChatTurn(turn()));
+        expect(answered.gap).toBeNull();
+
+        await ok(
+          store.revokeFact({
+            factId: F.returnsWindowFact().id,
+            expectedOverlayGeneration: 0,
+            idempotencyKey: F.freshKey(),
+          })
+        );
+
+        // Same question, same pinned version — but the live overlay now forbids the fact,
+        // so the store records an abstention and a gap rather than the old answer.
+        const afterRevocation = await ok(store.recordChatTurn(turn()));
+        expect(afterRevocation.botRun.snapshot.overlayGeneration).toBe(1);
+        expect(afterRevocation.gap).not.toBeNull();
+        expect(afterRevocation.gap?.reasonCode).toBe('fact_revoked');
+        expect(afterRevocation.messages[1].text).not.toBe(answered.messages[1].text);
+      });
+
+      it('rejects a turn whose pinned version is not runnable, writing nothing', async () => {
+        const broken = F.makeVersion({
+          id: 'ver_broken',
+          // No approved copy at all: the renderer refuses rather than inventing an apology.
+          manifest: {
+            ...F.makeManifest([]),
+            copy: [],
+            templates: [],
+            articles: [],
+            playbooks: [],
+          },
+          createdAt: F.at(5),
+        });
+        await ok(store.insertVersion(broken));
+        await ok(
+          store.startConversation(
+            F.makeConversation({ id: 'cnv_broken', assignedVersionId: broken.id })
+          )
+        );
+
+        const before = await census(store);
+        const result = await failure(
+          store.recordChatTurn(
+            turn({ conversationId: F.makeConversation({ id: 'cnv_broken' }).id })
+          )
+        );
+        expect(result.code).toBe('invalid');
+        expect(await census(store)).toEqual(before);
+      });
+
       it('derives ConversationState from the BotRun log', async () => {
-        const conversation = F.makeConversation({ id: CONVERSATION }).id;
-        expect(await store.getConversationState(conversation)).toEqual({
+        expect(await store.getConversationState(CONVERSATION)).toEqual({
           activePlaybookId: null,
           slots: {},
           turnNumber: 0,
           handledObjections: [],
         });
 
-        await ok(
-          store.recordChatTurn(
-            turn({
-              frame: F.makeFrame({
-                slotsAfter: { size: '10' } as never,
-                actions: [{ kind: 'objection_handled', label: 'price', citations: [] }],
-              }),
-            })
-          )
-        );
-        await ok(
-          store.recordChatTurn(
-            turn({ frame: F.makeFrame({ slotsAfter: { size: '10', surface: 'trail' } as never }) })
-          )
-        );
+        await ok(store.recordChatTurn(turn()));
+        await ok(store.recordChatTurn(turn({ shopperText: F.ESCALATING_QUESTION })));
 
-        const state = await store.getConversationState(conversation);
+        const state = await store.getConversationState(CONVERSATION);
         expect(state.turnNumber).toBe(2);
-        expect(state.slots).toEqual({ size: '10', surface: 'trail' });
-        expect(state.handledObjections).toEqual(['price']);
+
+        const runs = (await store.listBotRuns()).filter((r) => r.conversationId === CONVERSATION);
+        expect(state.slots).toEqual(runs[runs.length - 1].frame.slotsAfter);
       });
     });
 
@@ -1074,8 +1245,8 @@ export function runConformanceSuite(
         ).toBe(false);
       });
 
-      it('is blocked when the stored manifestHash no longer matches the manifest', async () => {
-        const { patch, generation } = await setupPromotable(store);
+      it('never gets the chance: a version whose manifestHash lies is refused at insert', async () => {
+        const { patch } = await setupPromotable(store);
         const fact = F.makeApprovedFact({
           key: 'shipping.international',
           revision: 1,
@@ -1089,21 +1260,13 @@ export function runConformanceSuite(
           manifestHash: canonicalHash('wrong') as ContentHash,
           createdAt: F.at(30),
         });
-        await ok(store.insertVersion(tampered));
 
-        const result = await failure(
-          store.promoteCandidate({
-            candidateVersionId: tampered.id,
-            expectedGeneration: generation,
-            idempotencyKey: F.freshKey(),
-            patchId: patch.id,
-            evalRunId: 'evr_1' as never,
-          })
-        );
-        expect(result.code).toBe('precondition_failed');
-        expect(
-          checkNamed(result.detail as PreflightReport, 'candidate_manifest_hash_matches').passed
-        ).toBe(false);
+        const before = await census(store);
+        expect((await failure(store.insertVersion(tampered))).code).toBe('invalid');
+        expect(await census(store)).toEqual(before);
+        expect(await store.getVersion(tampered.id)).toBeNull();
+        // `candidate_manifest_hash_matches` remains in preflight as defence in depth for
+        // rows written before this validation existed.
       });
 
       it("reports 'conflict' with a full preflight report when the generation is stale", async () => {
@@ -1254,10 +1417,7 @@ export function runConformanceSuite(
         await ok(
           store.recordChatTurn({
             conversationId: F.makeConversation({ id: 'cnv_1' }).id,
-            shopperText: 'hello?',
-            frame: F.makeFrame({ reasonCode: 'below_threshold' }),
-            snapshot: F.makeSnapshotRef(),
-            stateAfter: { activePlaybookId: null, slots: {}, turnNumber: 1, handledObjections: [] },
+            shopperText: F.UNANSWERABLE_QUESTION,
             idempotencyKey: F.freshKey(),
           })
         ); // 4

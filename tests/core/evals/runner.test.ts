@@ -111,7 +111,13 @@ describe('runScenario', () => {
       assertions: [{ scope: 'final', assertion: { kind: 'must_offer_in_stock_alternative' } }],
     });
 
-    const result = runScenario(makeManifest(), overlay(), scenario);
+    // Substitution is fail-closed: unless a policy says an attribute may vary, a substitute
+    // must preserve every attribute of the requested product. Here colour is explicitly
+    // substitutable and size/surface are not — a different colourway is a fair swap, a
+    // different size never is.
+    const result = runScenario(makeManifest(), overlay(), scenario, 'base', {
+      substitution: { varyAttributes: ['color'] },
+    });
     expect(result.frames[0].reasonCode).toBe('out_of_stock_offered_alternative');
     expect(result.passed, result.assertionResults.map((r) => r.detail).join(' | ')).toBe(true);
 
@@ -121,6 +127,23 @@ describe('runScenario', () => {
       expect(alternative.productId).toBe(PRODUCT_IDS.trail11Blue);
       expect(alternative.stockQtyAtDecision).toBe(4);
     }
+  });
+
+  it('refuses to substitute a different size, even when one is in stock', () => {
+    // The road shoe is in stock and matches on size, but differs on surface. With no
+    // substitution policy the default refuses it — declining to substitute is the correct
+    // failure direction, and "no alternative" is an honest answer.
+    const scenario = makeScenario({
+      id: SCENARIO_IDS.alternative,
+      playbookId: null,
+      shopperUtterances: ['do you have the black trail shoe in size 11'],
+      assertions: [{ scope: 'final', assertion: { kind: 'must_offer_in_stock_alternative' } }],
+    });
+
+    const result = runScenario(makeManifest(), overlay(), scenario);
+    expect(result.frames[0].reasonCode).toBe('out_of_stock_no_alternative');
+    expect(result.passed).toBe(false);
+    expect(result.frames[0].actions.some((a) => a.kind === 'alternative')).toBe(false);
   });
 
   it('evaluates grounding against the manifest the frames were produced from', () => {

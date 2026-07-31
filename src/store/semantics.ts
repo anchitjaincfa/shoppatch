@@ -37,6 +37,7 @@ import {
   type ConversationId,
   type ConversationState,
   type DecisionFrame,
+  type DemoWorkspaceStore,
   type Deployment,
   type DeploymentTransition,
   type EvalRun,
@@ -304,14 +305,23 @@ export const READS = {
   ],
   rollbackTo: ['versions', 'deployments', 'idempotency'],
   startConversation: ['conversations'],
-  recordChatTurn: ['conversations', 'messages', 'idempotency'],
+  // versions + overlays: the turn is DECIDED here, against the conversation's pinned
+  // manifest and the live overlay, inside the same transaction that writes it.
+  recordChatTurn: [
+    'conversations',
+    'messages',
+    'botRuns',
+    'versions',
+    'overlays',
+    'idempotency',
+  ],
   saveAnalysis: ['analysisRuns', 'clusters'],
   setClusterStatus: ['clusters'],
   createPatch: ['patches'],
   updatePatch: ['patches'],
-  putApproval: ['approvals'],
+  putApproval: ['approvals', 'patches'],
   publishSuiteVersion: ['suites', 'suiteVersions'],
-  insertEvalRun: ['evalRuns'],
+  insertEvalRun: ['evalRuns', 'suiteVersions'],
 } satisfies Record<string, TableName[]>;
 
 // ═══════════════════════════ ordering ═══════════════════════════
@@ -1135,9 +1145,16 @@ export function planSetClusterStatus(
 export interface RecordChatTurnInput {
   conversationId: ConversationId;
   shopperText: string;
-  frame: DecisionFrame;
-  snapshot: RuntimeSnapshotRef;
-  stateAfter: ConversationState;
+  /**
+   * OPTIONAL, and never trusted. Supplied by a caller that already rendered an optimistic
+   * turn; the store recomputes all three from the pinned snapshot and rejects a mismatch
+   * with 'precondition_failed'. A caller therefore cannot persist a frame the runtime would
+   * not have produced — which is what makes "no unauthorised claim reaches a shopper" a
+   * property of the STORE rather than of caller discipline.
+   */
+  frame?: DecisionFrame;
+  snapshot?: RuntimeSnapshotRef;
+  stateAfter?: ConversationState;
   idempotencyKey: IdempotencyKey;
 }
 
@@ -1148,38 +1165,155 @@ export interface RecordChatTurnResult {
 }
 
 /**
- * ATOMIC and IDEMPOTENT. Six rows in one transaction: shopper Message, bot Message,
- * BotRun, GapEvent (iff the reason code is a gap code), AuditEvent, UsageEvent.
+ * ATOMIC, IDEMPOTENT, and AUTHORITATIVE. Six rows in one transaction: shopper Message, bot
+ * Message, BotRun, GapEvent (iff the reason code is a gap code), AuditEvent, UsageEvent.
  *
- * The STORE assigns Message.sequence. A caller-supplied sequence is exactly how a replay
- * ends up duplicating a turn under a new number, so the caller is not given the option.
+ * The store DECIDES the turn rather than recording a caller's account of it. It loads the
+ * conversation's pinned BrainVersion and the live RevocationOverlay inside the same
+ * transaction and runs the deterministic runtime between the reads and the writes. Two
+ * things follow that could not be guaranteed otherwise:
+ *
+ *  • Shopper-visible text is whatever the TRUSTED RENDERER produced from approved copy and
+ *    authorised facts. There is no path by which a caller persists arbitrary prose, a
+ *    fabricated citation, or an answer whose fact has been revoked.
+ *  • A revocation cannot race the turn. If a caller pinned overlay generation N and a
+ *    revocation has since committed at N+1, the turn is rejected with 'conflict' instead of
+ *    recording an answer the overlay no longer permits.
+ *
+ * Calling runTurn here is safe inside an IndexedDB transaction precisely because it is pure
+ * and SYNCHRONOUS — it awaits nothing, so the transaction cannot auto-commit underneath it.
+ * Keep it that way.
+ *
+ * The STORE also assigns Message.sequence. A caller-supplied sequence is exactly how a
+ * replay ends up duplicating a turn under a new number, so the caller is not given the option.
  */
 export function planRecordChatTurn(
   t: Tables,
   input: RecordChatTurnInput,
   ctx: PlanContext
 ): Planned<RecordChatTurnResult> {
+  const COMMAND = 'recordChatTurn';
+  // Request identity is the AUTHORITATIVE input only. The optional frame/snapshot/stateAfter
+  // are an optimistic-UI claim to be verified, not part of what makes this turn this turn.
   const request = {
     conversationId: input.conversationId,
     shopperText: input.shopperText,
-    frame: input.frame,
-    snapshot: input.snapshot,
-    stateAfter: input.stateAfter,
   };
-  const replay = lookupReplay<RecordChatTurnResult>(
-    t.idempotency,
-    'recordChatTurn',
-    input.idempotencyKey,
-    request
-  );
+  const replay = lookupReplay(t.idempotency, COMMAND, input.idempotencyKey, request);
   if (replay.kind === 'conflict') return fail('conflict', replay.message);
-  if (replay.kind === 'replay') return { ok: true, value: replay.value, writes: [], replayed: true };
+  if (replay.kind === 'replayed') return replayed<RecordChatTurnResult>(replay.outcome);
+  const { requestHash } = replay;
+  const no = (code: OpErrorCode, message: string, detail?: unknown) =>
+    reject<RecordChatTurnResult>(ctx, COMMAND, input.idempotencyKey, requestHash, code, message, detail);
 
   const conversation = t.conversations.find((c) => c.id === input.conversationId);
-  if (!conversation) return fail('not_found', `conversation ${input.conversationId} not found`);
+  if (!conversation) return no('not_found', `conversation ${input.conversationId} not found`);
 
-  const inConversation = t.messages.filter((m) => m.conversationId === input.conversationId);
-  const maxSequence = inConversation.reduce((acc, m) => Math.max(acc, m.sequence), 0);
+  const version = t.versions.find((v) => v.id === conversation.assignedVersionId);
+  if (!version) {
+    return no(
+      'precondition_failed',
+      `conversation ${input.conversationId} is pinned to version ${conversation.assignedVersionId}, which is not in this store`
+    );
+  }
+  const overlay = t.overlays[0];
+  if (!overlay) return no('not_found', 'revocation overlay missing');
+
+  // Defence in depth for rows written before insertVersion validated this.
+  const recomputed = canonicalHash(version.manifest);
+  if (recomputed !== version.manifestHash) {
+    return no(
+      'precondition_failed',
+      `pinned version ${version.id} manifestHash is ${version.manifestHash} but its manifest hashes to ${recomputed}`
+    );
+  }
+
+  const snapshot: RuntimeSnapshotRef = {
+    versionId: version.id,
+    manifestHash: version.manifestHash,
+    overlayGeneration: overlay.generation,
+  };
+
+  if (input.snapshot) {
+    if (input.snapshot.versionId !== snapshot.versionId) {
+      return no(
+        'precondition_failed',
+        `caller pinned version ${input.snapshot.versionId}, but conversation ${input.conversationId} is assigned ${snapshot.versionId}`
+      );
+    }
+    if (input.snapshot.manifestHash !== snapshot.manifestHash) {
+      return no(
+        'precondition_failed',
+        `caller pinned manifest hash ${input.snapshot.manifestHash}, stored version is ${snapshot.manifestHash}`
+      );
+    }
+    if (input.snapshot.overlayGeneration !== snapshot.overlayGeneration) {
+      // A revocation landed between the caller's turn and this write.
+      return no(
+        'conflict',
+        `caller ran against overlay generation ${input.snapshot.overlayGeneration}, but the overlay is now at ${snapshot.overlayGeneration}`
+      );
+    }
+  }
+
+  const priorMessages = order.messages(
+    t.messages.filter((m) => m.conversationId === input.conversationId)
+  );
+  const maxSequence = priorMessages.reduce((acc, m) => Math.max(acc, m.sequence), 0);
+  const stateBefore = deriveConversationState(
+    t.botRuns.filter((r) => r.conversationId === input.conversationId)
+  );
+
+  let output;
+  try {
+    output = runTurn({
+      manifest: version.manifest,
+      overlay,
+      stateBefore,
+      shopperMessage: input.shopperText,
+      // Excludes the current message, which is not written yet.
+      history: priorMessages.map((m) => ({ role: m.role, text: m.text })),
+    });
+  } catch (error) {
+    // A structurally unusable manifest is a compile defect of the BrainVersion, not a
+    // conversational outcome. Surface it as a rejection rather than an exception so the
+    // store stays a total function and nothing is written.
+    if (error instanceof RuntimeManifestError) {
+      return no('invalid', `pinned version ${version.id} is not runnable: ${error.message}`);
+    }
+    throw error;
+  }
+
+  const frame = output.frame;
+
+  /*
+   * A bot message with no text is a shopper being silently ignored. The runtime currently
+   * returns an empty renderedText (rather than throwing) when the pinned manifest carries no
+   * approved copy for the role it needs, so the store refuses to persist that turn: an
+   * abstention the merchant never wrote words for is a manifest defect, not a conversation.
+   */
+  if (frame.renderedText.trim() === '') {
+    return no(
+      'invalid',
+      `pinned version ${version.id} produced an empty reply for reason '${frame.reasonCode}' — its manifest is missing approved copy for that outcome`
+    );
+  }
+
+  // The caller's optimistic account must match what the runtime actually decided.
+  if (input.frame && canonicalHash(input.frame) !== canonicalHash(frame)) {
+    return no(
+      'precondition_failed',
+      'the supplied frame is not what the runtime produced for this snapshot and message',
+      { expectedRenderedText: frame.renderedText, expectedReasonCode: frame.reasonCode }
+    );
+  }
+  if (input.stateAfter && canonicalHash(input.stateAfter) !== canonicalHash(output.stateAfter)) {
+    return no(
+      'precondition_failed',
+      'the supplied stateAfter is not what the runtime produced for this snapshot and message',
+      { expected: output.stateAfter }
+    );
+  }
 
   const at = ctx.now();
   const shopperMessage: Message = {
@@ -1197,7 +1331,8 @@ export function planRecordChatTurn(
     conversationId: input.conversationId,
     sequence: maxSequence + 2,
     role: 'bot',
-    text: input.frame.renderedText,
+    // Trusted-renderer output, never caller text.
+    text: frame.renderedText,
     createdAt: at,
   };
   const botRun: BotRun = {
@@ -1207,23 +1342,23 @@ export function planRecordChatTurn(
     conversationId: input.conversationId,
     inputMessageId: shopperMessage.id,
     outputMessageId: botMessage.id,
-    snapshot: input.snapshot,
-    frame: input.frame,
+    snapshot,
+    frame,
     createdAt: at,
   };
 
-  const gap: GapEvent | null = isGapReasonCode(input.frame.reasonCode)
+  const gap: GapEvent | null = isGapReasonCode(frame.reasonCode)
     ? {
         id: gapId(ctx.nextId('gap')),
         workspaceId: ctx.context.workspaceId,
         botId: ctx.context.botId,
         conversationId: input.conversationId,
         botRunId: botRun.id,
-        versionId: input.snapshot.versionId,
+        versionId: snapshot.versionId,
         question: input.shopperText,
-        reasonCode: input.frame.reasonCode,
-        topScore: input.frame.retrieval.topScore,
-        threshold: input.frame.retrieval.threshold,
+        reasonCode: frame.reasonCode,
+        topScore: frame.retrieval.topScore,
+        threshold: frame.retrieval.threshold,
         createdAt: at,
       }
     : null;
@@ -1251,7 +1386,7 @@ export function planRecordChatTurn(
         after: botRun,
         meta: {
           conversationId: input.conversationId,
-          reasonCode: input.frame.reasonCode,
+          reasonCode: frame.reasonCode,
           gapId: gap?.id ?? null,
         },
       })
@@ -1268,11 +1403,8 @@ export function planRecordChatTurn(
       occurredAt: at,
     })
   );
-  writes.push(
-    idempotencyWrite(ctx, 'recordChatTurn', input.idempotencyKey, replay.requestHash, result)
-  );
 
-  return { ok: true, value: result, writes };
+  return commit(ctx, COMMAND, input.idempotencyKey, requestHash, result, writes);
 }
 
 // ═══════════════════════════ revocation ═══════════════════════════
@@ -1282,29 +1414,28 @@ export function planRevokeFact(
   input: { factId: FactId; expectedOverlayGeneration: number; idempotencyKey: IdempotencyKey },
   ctx: PlanContext
 ): Planned<RevocationOverlay> {
+  const COMMAND = 'revokeFact';
   const request = {
     factId: input.factId,
     expectedOverlayGeneration: input.expectedOverlayGeneration,
   };
-  const replay = lookupReplay<RevocationOverlay>(
-    t.idempotency,
-    'revokeFact',
-    input.idempotencyKey,
-    request
-  );
+  const replay = lookupReplay(t.idempotency, COMMAND, input.idempotencyKey, request);
   if (replay.kind === 'conflict') return fail('conflict', replay.message);
-  if (replay.kind === 'replay') return { ok: true, value: replay.value, writes: [], replayed: true };
+  if (replay.kind === 'replayed') return replayed<RevocationOverlay>(replay.outcome);
+  const { requestHash } = replay;
+  const no = (code: OpErrorCode, message: string, detail?: unknown) =>
+    reject<RevocationOverlay>(ctx, COMMAND, input.idempotencyKey, requestHash, code, message, detail);
 
   const overlay = t.overlays[0];
-  if (!overlay) return fail('not_found', 'revocation overlay missing');
+  if (!overlay) return no('not_found', 'revocation overlay missing');
   if (overlay.generation !== input.expectedOverlayGeneration) {
-    return fail(
+    return no(
       'conflict',
       `overlay is at generation ${overlay.generation}, expected ${input.expectedOverlayGeneration}`
     );
   }
   if (!t.facts.some((f) => f.id === input.factId)) {
-    return fail('not_found', `fact ${input.factId} not found`);
+    return no('not_found', `fact ${input.factId} not found`);
   }
 
   const revoked = overlay.revokedFactIds.includes(input.factId)
@@ -1315,25 +1446,20 @@ export function planRevokeFact(
     revokedFactIds: revoked,
     updatedAt: ctx.now(),
   };
-  return {
-    ok: true,
-    value: next,
-    writes: [
-      w('overlays', next),
-      w(
-        'audit',
-        auditEvent(ctx, {
-          action: 'fact.revoke',
-          objectType: 'RevocationOverlay',
-          objectId: OVERLAY_KEY,
-          before: overlay,
-          after: next,
-          meta: { factId: input.factId },
-        })
-      ),
-      idempotencyWrite(ctx, 'revokeFact', input.idempotencyKey, replay.requestHash, next),
-    ],
-  };
+  return commit(ctx, COMMAND, input.idempotencyKey, requestHash, next, [
+    w('overlays', next),
+    w(
+      'audit',
+      auditEvent(ctx, {
+        action: 'fact.revoke',
+        objectType: 'RevocationOverlay',
+        objectId: OVERLAY_KEY,
+        before: overlay,
+        after: next,
+        meta: { factId: input.factId },
+      })
+    ),
+  ]);
 }
 
 // ═══════════════════════════ deployment ═══════════════════════════
@@ -1425,26 +1551,25 @@ function planPosture(
     command,
     canaryBps: (input as DeploymentCommandInput & { canaryBps?: Bps }).canaryBps ?? null,
   };
-  const replay = lookupReplay<Deployment>(
-    t.idempotency,
-    command === 'preview' ? 'previewCandidate' : 'stageCandidate',
-    input.idempotencyKey,
-    request
-  );
+  const COMMAND = command === 'preview' ? 'previewCandidate' : 'stageCandidate';
+  const replay = lookupReplay(t.idempotency, COMMAND, input.idempotencyKey, request);
   if (replay.kind === 'conflict') return fail('conflict', replay.message);
-  if (replay.kind === 'replay') return { ok: true, value: replay.value, writes: [], replayed: true };
+  if (replay.kind === 'replayed') return replayed<Deployment>(replay.outcome);
+  const { requestHash } = replay;
+  const no = (code: OpErrorCode, message: string, detail?: unknown) =>
+    reject<Deployment>(ctx, COMMAND, input.idempotencyKey, requestHash, code, message, detail);
 
   const deployment = t.deployments[0];
-  if (!deployment) return fail('not_found', 'deployment missing');
+  if (!deployment) return no('not_found', 'deployment missing');
   if (deployment.generation !== input.expectedGeneration) {
-    return fail(
+    return no(
       'conflict',
       `deployment is at generation ${deployment.generation}, expected ${input.expectedGeneration}`
     );
   }
   const cand = candidateChecks(t, input.candidateVersionId, ctx);
   if (cand.code || !cand.version) {
-    return fail(cand.code ?? 'not_found', 'candidate version is not usable', {
+    return no(cand.code ?? 'not_found', 'candidate version is not usable', {
       ok: false,
       checks: cand.checks,
     } satisfies PreflightReport);
@@ -1467,27 +1592,21 @@ function planPosture(
     idempotencyKey: input.idempotencyKey,
     at,
   });
-  const commandName = command === 'preview' ? 'previewCandidate' : 'stageCandidate';
-  return {
-    ok: true,
-    value: next,
-    writes: [
-      w('deployments', next),
-      w('transitions', transition),
-      w(
-        'audit',
-        auditEvent(ctx, {
-          action: `deployment.${command}`,
-          objectType: 'Deployment',
-          objectId: DEPLOYMENT_KEY,
-          before: deployment,
-          after: next,
-          meta: { transitionId: transition.id, candidateVersionId: input.candidateVersionId },
-        })
-      ),
-      idempotencyWrite(ctx, commandName, input.idempotencyKey, replay.requestHash, next),
-    ],
-  };
+  return commit(ctx, COMMAND, input.idempotencyKey, requestHash, next, [
+    w('deployments', next),
+    w('transitions', transition),
+    w(
+      'audit',
+      auditEvent(ctx, {
+        action: `deployment.${command}`,
+        objectType: 'Deployment',
+        objectId: DEPLOYMENT_KEY,
+        before: deployment,
+        after: next,
+        meta: { transitionId: transition.id, candidateVersionId: input.candidateVersionId },
+      })
+    ),
+  ]);
 }
 
 export function planPreviewCandidate(
@@ -1727,12 +1846,17 @@ export function runPromotionPreflight(args: {
         problems.push(`${snap.key}@${snap.revision}: no such revision`);
         continue;
       }
-      if (row.valueHash !== snap.valueHash) {
-        problems.push(`${snap.key}@${snap.revision}: hash_mismatch`);
-        continue;
-      }
       if (row.status === 'draft' || row.status === 'revoked') {
         problems.push(`${snap.key}@${snap.revision}: status ${row.status}`);
+        continue;
+      }
+      // FULL projection equality, not just the hash. Comparing hashes alone lets a manifest
+      // embed a value the ledger never authorised, as long as the two agree with each other.
+      const expected = projectFactSnapshot(row);
+      if (!expected || canonicalHash(expected) !== canonicalHash(snap)) {
+        problems.push(
+          `${snap.key}@${snap.revision}: embedded snapshot does not match the stored fact`
+        );
         continue;
       }
       if (revoked.has(row.id) || revoked.has(snap.factId)) {
@@ -1744,13 +1868,34 @@ export function runPromotionPreflight(args: {
         'required_facts_available',
         problems.length === 0,
         problems.length === 0
-          ? `${candidate.manifest.facts.length} embedded fact snapshot(s) resolvable`
+          ? `${candidate.manifest.facts.length} embedded fact snapshot(s) match the fact ledger`
           : problems.join('; ')
       ),
       'missing_required_facts'
     );
   } else {
     skip('required_facts_available', 'missing_required_facts');
+  }
+
+  // Price and stock are commerce CLAIMS shown to a shopper, so their pinned hashes get the
+  // same treatment as facts. There is no product ledger to compare against — products live
+  // only inside manifests — so the check is that each snapshot describes itself.
+  if (candidate) {
+    const broken = candidate.manifest.products
+      .filter((p) => productContentHash(p) !== p.contentHash)
+      .map((p) => `${p.sku}@${p.revision}`);
+    push(
+      check(
+        'embedded_products_intact',
+        broken.length === 0,
+        broken.length === 0
+          ? `${candidate.manifest.products.length} embedded product snapshot(s) hash to their contentHash`
+          : `contentHash does not describe the snapshot: ${broken.join(', ')}`
+      ),
+      'precondition_failed'
+    );
+  } else {
+    skip('embedded_products_intact', 'precondition_failed');
   }
 
   const firstFailure = codes.find((c) => c !== null) ?? null;
@@ -1768,19 +1913,18 @@ export function planPromoteCandidate(
     patchId: input.patchId,
     evalRunId: input.evalRunId,
   };
-  const replay = lookupReplay<PromoteResult>(
-    t.idempotency,
-    'promoteCandidate',
-    input.idempotencyKey,
-    request
-  );
+  const COMMAND = 'promoteCandidate';
+  const replay = lookupReplay(t.idempotency, COMMAND, input.idempotencyKey, request);
   if (replay.kind === 'conflict') return fail('conflict', replay.message);
-  if (replay.kind === 'replay') return { ok: true, value: replay.value, writes: [], replayed: true };
+  if (replay.kind === 'replayed') return replayed<PromoteResult>(replay.outcome);
+  const { requestHash } = replay;
+  const no = (code: OpErrorCode, message: string, detail?: unknown) =>
+    reject<PromoteResult>(ctx, COMMAND, input.idempotencyKey, requestHash, code, message, detail);
 
   const deployment = t.deployments[0];
   const overlay = t.overlays[0];
-  if (!deployment) return fail('not_found', 'deployment missing');
-  if (!overlay) return fail('not_found', 'revocation overlay missing');
+  if (!deployment) return no('not_found', 'deployment missing');
+  if (!overlay) return no('not_found', 'revocation overlay missing');
 
   const patch = t.patches.find((p) => p.id === input.patchId) ?? null;
   const { report, code } = runPromotionPreflight({
@@ -1799,7 +1943,7 @@ export function planPromoteCandidate(
 
   // A failed preflight changes NOTHING — no deployment write, no transition, no audit.
   if (!report.ok || code !== null) {
-    return fail(code ?? 'precondition_failed', 'promotion preflight failed', report);
+    return no(code ?? 'precondition_failed', 'promotion preflight failed', report);
   }
 
   const at = ctx.now();
@@ -1821,40 +1965,35 @@ export function planPromoteCandidate(
     at,
   });
   const value: PromoteResult = { deployment: next, preflight: report };
-  return {
-    ok: true,
-    value,
-    writes: [
-      w('deployments', next),
-      w('transitions', transition),
-      w(
-        'audit',
-        auditEvent(ctx, {
-          action: 'deployment.promote',
-          objectType: 'Deployment',
-          objectId: DEPLOYMENT_KEY,
-          before: deployment,
-          after: next,
-          meta: {
-            transitionId: transition.id,
-            patchId: input.patchId,
-            evalRunId: input.evalRunId,
-            candidateVersionId: input.candidateVersionId,
-          },
-        })
-      ),
-      w('usage', {
-        id: ctx.nextId('use'),
-        workspaceId: ctx.context.workspaceId,
-        eventType: 'patch_promoted' as const,
-        quantity: 1,
-        sourceType: 'Patch',
-        sourceId: input.patchId,
-        occurredAt: at,
-      }),
-      idempotencyWrite(ctx, 'promoteCandidate', input.idempotencyKey, replay.requestHash, value),
-    ],
-  };
+  return commit(ctx, COMMAND, input.idempotencyKey, requestHash, value, [
+    w('deployments', next),
+    w('transitions', transition),
+    w(
+      'audit',
+      auditEvent(ctx, {
+        action: 'deployment.promote',
+        objectType: 'Deployment',
+        objectId: DEPLOYMENT_KEY,
+        before: deployment,
+        after: next,
+        meta: {
+          transitionId: transition.id,
+          patchId: input.patchId,
+          evalRunId: input.evalRunId,
+          candidateVersionId: input.candidateVersionId,
+        },
+      })
+    ),
+    w('usage', {
+      id: ctx.nextId('use'),
+      workspaceId: ctx.context.workspaceId,
+      eventType: 'patch_promoted' as const,
+      quantity: 1,
+      sourceType: 'Patch',
+      sourceId: input.patchId,
+      occurredAt: at,
+    }),
+  ]);
 }
 
 /**
@@ -1875,26 +2014,25 @@ export function planRollbackTo(
     targetVersionId: input.targetVersionId,
     expectedGeneration: input.expectedGeneration,
   };
-  const replay = lookupReplay<Deployment>(
-    t.idempotency,
-    'rollbackTo',
-    input.idempotencyKey,
-    request
-  );
+  const COMMAND = 'rollbackTo';
+  const replay = lookupReplay(t.idempotency, COMMAND, input.idempotencyKey, request);
   if (replay.kind === 'conflict') return fail('conflict', replay.message);
-  if (replay.kind === 'replay') return { ok: true, value: replay.value, writes: [], replayed: true };
+  if (replay.kind === 'replayed') return replayed<Deployment>(replay.outcome);
+  const { requestHash } = replay;
+  const no = (code: OpErrorCode, message: string, detail?: unknown) =>
+    reject<Deployment>(ctx, COMMAND, input.idempotencyKey, requestHash, code, message, detail);
 
   const deployment = t.deployments[0];
-  if (!deployment) return fail('not_found', 'deployment missing');
+  if (!deployment) return no('not_found', 'deployment missing');
   if (deployment.generation !== input.expectedGeneration) {
-    return fail(
+    return no(
       'conflict',
       `deployment is at generation ${deployment.generation}, expected ${input.expectedGeneration}`
     );
   }
   const cand = candidateChecks(t, input.targetVersionId, ctx);
   if (cand.code || !cand.version) {
-    return fail(cand.code ?? 'not_found', 'rollback target is not usable', {
+    return no(cand.code ?? 'not_found', 'rollback target is not usable', {
       ok: false,
       checks: cand.checks,
     } satisfies PreflightReport);
@@ -1918,26 +2056,21 @@ export function planRollbackTo(
     idempotencyKey: input.idempotencyKey,
     at,
   });
-  return {
-    ok: true,
-    value: next,
-    writes: [
-      w('deployments', next),
-      w('transitions', transition),
-      w(
-        'audit',
-        auditEvent(ctx, {
-          action: 'deployment.rollback',
-          objectType: 'Deployment',
-          objectId: DEPLOYMENT_KEY,
-          before: deployment,
-          after: next,
-          meta: { transitionId: transition.id, targetVersionId: input.targetVersionId },
-        })
-      ),
-      idempotencyWrite(ctx, 'rollbackTo', input.idempotencyKey, replay.requestHash, next),
-    ],
-  };
+  return commit(ctx, COMMAND, input.idempotencyKey, requestHash, next, [
+    w('deployments', next),
+    w('transitions', transition),
+    w(
+      'audit',
+      auditEvent(ctx, {
+        action: 'deployment.rollback',
+        objectType: 'Deployment',
+        objectId: DEPLOYMENT_KEY,
+        before: deployment,
+        after: next,
+        meta: { transitionId: transition.id, targetVersionId: input.targetVersionId },
+      })
+    ),
+  ]);
 }
 
 // ═══════════════════════════ bootstrap ═══════════════════════════
@@ -1985,6 +2118,26 @@ export function seedWrites(seed: StoreSeed, actor: Actor): Write[] {
     w('deployments', deployment),
   ];
 }
+
+// ═══════════════════════════ the store interface ═══════════════════════════
+
+/**
+ * What both adapters actually implement: the frozen `DemoWorkspaceStore` port, with
+ * `recordChatTurn` widened so `frame`, `snapshot` and `stateAfter` are OPTIONAL.
+ *
+ * This is purely ADDITIVE — every caller written against the frozen port still compiles and
+ * still works, it just no longer has to supply a decision the store is going to recompute
+ * anyway. The assertion below is what keeps that promise honest: if this interface ever
+ * stops satisfying the frozen port, the build breaks here rather than at a call site.
+ */
+export interface ShopPatchStore extends Omit<DemoWorkspaceStore, 'recordChatTurn'> {
+  recordChatTurn(input: RecordChatTurnInput): Promise<OpResult<RecordChatTurnResult>>;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+type AssertImplementsFrozenPort = ShopPatchStore extends DemoWorkspaceStore ? true : never;
+const _portCompatible: AssertImplementsFrozenPort = true;
+void _portCompatible;
 
 export function assertSeedMatchesContext(options: StoreOptions): void {
   const { seed, context } = options;

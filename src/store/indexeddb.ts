@@ -35,7 +35,6 @@ import type {
   Conversation,
   ConversationId,
   ConversationState,
-  DemoWorkspaceStore,
   Deployment,
   DeploymentCommand,
   DeploymentTransition,
@@ -93,6 +92,7 @@ import {
   planStartConversation,
   planUpdatePatch,
   planUpsertPolicyTask,
+  plannedWrites,
   READS,
   resolveApprovedFactFrom,
   seedWrites,
@@ -102,6 +102,7 @@ import {
   type PromoteResult,
   type RecordChatTurnInput,
   type RecordChatTurnResult,
+  type ShopPatchStore,
   type StoreOptions,
   type StoreSeed,
   type TableName,
@@ -113,8 +114,19 @@ import {
 export const IDB_SCHEMA_VERSION = 1;
 export const DEFAULT_DATABASE_PREFIX = 'shoppatch-demo';
 
+/**
+ * One database PER (workspace, bot). A single global name would let a second store, opened
+ * for a different tenant in the same browser profile, read the first tenant's conversations
+ * and facts — the in-memory adapter cannot do that, and the two must not differ on
+ * isolation. `assertDatabaseIdentity` then rejects a database whose contents belong to
+ * someone else, so an explicitly-passed name cannot reintroduce the hole either.
+ */
+export function defaultDatabaseName(context: StoreContext): string {
+  return `${DEFAULT_DATABASE_PREFIX}-${context.workspaceId}-${context.botId}-v${IDB_SCHEMA_VERSION}`;
+}
+
 export interface IndexedDbStoreOptions extends StoreOptions {
-  /** Defaults to `${DEFAULT_DATABASE_PREFIX}-v${IDB_SCHEMA_VERSION}`. */
+  /** Defaults to `defaultDatabaseName(context)`. */
   databaseName?: string;
   /** Injectable for tests (fake-indexeddb) and for non-browser hosts. */
   indexedDB?: IDBFactory;
@@ -151,7 +163,7 @@ function promisify<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-export class IndexedDbWorkspaceStore implements DemoWorkspaceStore {
+export class IndexedDbWorkspaceStore implements ShopPatchStore {
   readonly context: StoreContext;
 
   private readonly seed: StoreSeed;
@@ -169,8 +181,7 @@ export class IndexedDbWorkspaceStore implements DemoWorkspaceStore {
     this.clock = options.clock ?? (() => Date.now());
     this.ids = options.ids ?? new IdFactory(this.clock);
     this.plan = makePlanContext(this.context, this.ids, this.clock);
-    this.databaseName =
-      options.databaseName ?? `${DEFAULT_DATABASE_PREFIX}-v${IDB_SCHEMA_VERSION}`;
+    this.databaseName = options.databaseName ?? defaultDatabaseName(options.context);
     const factory = options.indexedDB ?? (globalThis as { indexedDB?: IDBFactory }).indexedDB;
     if (!factory) {
       throw new Error(
@@ -211,15 +222,44 @@ export class IndexedDbWorkspaceStore implements DemoWorkspaceStore {
   private async openAndSeed(): Promise<IDBDatabase> {
     const db = await this.open();
     await withLock(`${this.databaseName}:bootstrap`, async () => {
-      const count = await this.countIn(db, 'workspaces');
-      if (count === 0) await this.applySeed(db);
+      const existing = await this.readAll<Workspace>(db, 'workspaces');
+      if (existing.length === 0) {
+        await this.applySeed(db);
+        return;
+      }
+      await this.assertDatabaseIdentity(db, existing);
     });
     return db;
   }
 
-  private countIn(db: IDBDatabase, table: TableName): Promise<number> {
+  /**
+   * "Does ANY workspace exist" is not the question — "is it MINE" is. Reopening a populated
+   * database whose tenant differs from this store's context would silently serve another
+   * workspace's data under this context's identity.
+   */
+  private async assertDatabaseIdentity(
+    db: IDBDatabase,
+    workspaces: readonly Workspace[]
+  ): Promise<void> {
+    const wrong = workspaces.filter((ws) => ws.id !== this.context.workspaceId);
+    if (wrong.length > 0 || workspaces.length !== 1) {
+      throw new Error(
+        `IndexedDB database '${this.databaseName}' holds workspace(s) ` +
+          `[${workspaces.map((ws) => ws.id).join(', ')}], not '${this.context.workspaceId}'`
+      );
+    }
+    const bots = await this.readAll<Bot>(db, 'bots');
+    if (!bots.some((bot) => bot.id === this.context.botId)) {
+      throw new Error(
+        `IndexedDB database '${this.databaseName}' holds bot(s) ` +
+          `[${bots.map((b) => b.id).join(', ')}], not '${this.context.botId}'`
+      );
+    }
+  }
+
+  private readAll<T>(db: IDBDatabase, table: TableName): Promise<T[]> {
     const tx = db.transaction([table], 'readonly');
-    return promisify(tx.objectStore(table).count());
+    return promisify(tx.objectStore(table).getAll()) as Promise<T[]>;
   }
 
   /** Bootstrap writes NO audit event: seeding a fresh demo is not a mutation by an actor. */
@@ -275,8 +315,16 @@ export class IndexedDbWorkspaceStore implements DemoWorkspaceStore {
           tx.abort();
           return;
         }
-        for (const write of projected.writes ?? []) {
-          tx.objectStore(write.table).put(write.record, write.key);
+        // A throwing put (an unclonable value, a bad key) must abort the whole transaction
+        // and surface, not leave this promise pending forever.
+        try {
+          for (const write of projected.writes ?? []) {
+            tx.objectStore(write.table).put(write.record, write.key);
+          }
+        } catch (error) {
+          failed = error;
+          intentionalAbort = true;
+          tx.abort();
         }
       };
 
@@ -318,12 +366,15 @@ export class IndexedDbWorkspaceStore implements DemoWorkspaceStore {
     return withLock(`${this.databaseName}:command`, () =>
       this.runTx<OpResult<T>>(db, 'readwrite', declared, (tables) => {
         const planned = planner(tables);
+        // `plannedWrites` throws if a REJECTED plan tries to touch anything but its
+        // idempotency record, so "no domain change on failure" is enforced structurally
+        // rather than by aborting and hoping no future edit adds a write.
+        const writes = plannedWrites(planned);
         return {
           value: toOpResult(planned),
-          // A failed command must change NOTHING — abort rather than commit an empty write
-          // set, so an accidental future write cannot leak out of a rejected plan.
-          abort: !planned.ok,
-          writes: planned.ok ? planned.writes : [],
+          // Nothing to persist at all: abort so the failure never opens a commit.
+          abort: writes.length === 0 && !planned.ok,
+          writes,
         };
       })
     );

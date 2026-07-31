@@ -20,6 +20,9 @@
  */
 
 import { canonicalHash } from '@/core/hash';
+// Imported, not re-derived: two definitions of "does this snapshot match the ledger" is
+// exactly the drift this advisory mirror exists to avoid.
+import { productContentHash, projectFactSnapshot } from '@/store/semantics';
 import type {
   BotId,
   BrainVersion,
@@ -250,12 +253,18 @@ export function previewPreflight(input: PreviewPreflightInput): PreflightReport 
         problems.push(`${snap.key}@${snap.revision}: no such revision`);
         continue;
       }
-      if (row.valueHash !== snap.valueHash) {
-        problems.push(`${snap.key}@${snap.revision}: hash_mismatch`);
-        continue;
-      }
       if (row.status === 'draft' || row.status === 'revoked') {
         problems.push(`${snap.key}@${snap.revision}: status ${row.status}`);
+        continue;
+      }
+      // Whole-projection equality, not just the hash. Comparing hashes alone lets a row
+      // whose stored valueHash does not describe its own value launder a snapshot that
+      // says something the merchant never authorized.
+      const expected = projectFactSnapshot(row);
+      if (!expected || canonicalHash(expected) !== canonicalHash(snap)) {
+        problems.push(
+          `${snap.key}@${snap.revision}: embedded snapshot does not match the stored fact`
+        );
         continue;
       }
       if (revoked.has(row.id) || revoked.has(snap.factId)) {
@@ -269,12 +278,34 @@ export function previewPreflight(input: PreviewPreflightInput): PreflightReport 
         'required_facts_available',
         problems.length === 0,
         problems.length === 0
-          ? `${candidate.manifest.facts.length} embedded fact snapshot(s) resolvable`
+          ? `${candidate.manifest.facts.length} embedded fact snapshot(s) match the fact ledger`
           : problems.join('; ')
       )
     );
   } else {
     skip('required_facts_available');
+  }
+
+  // 14. price and stock are commerce CLAIMS shown to a shopper, so their pinned hashes get
+  //     the same treatment as facts. There is no product ledger to compare against —
+  //     products live only inside manifests — so the check is that each snapshot describes
+  //     itself, which is what stops a price or stock quantity changing under an unchanged
+  //     revision and still reaching a customer.
+  if (candidate) {
+    const broken = candidate.manifest.products
+      .filter((p) => productContentHash(p) !== p.contentHash)
+      .map((p) => `${p.sku}@${p.revision}`);
+    push(
+      check(
+        'embedded_products_intact',
+        broken.length === 0,
+        broken.length === 0
+          ? `${candidate.manifest.products.length} embedded product snapshot(s) hash to their contentHash`
+          : `contentHash does not describe the snapshot: ${broken.join(', ')}`
+      )
+    );
+  } else {
+    skip('embedded_products_intact');
   }
 
   return { ok: checks.every((c) => c.passed), checks };

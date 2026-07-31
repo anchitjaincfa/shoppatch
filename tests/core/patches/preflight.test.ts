@@ -155,6 +155,7 @@ const CHECK_NAMES = [
   'approval_signs_current_state',
   'no_regressed_scenarios',
   'required_facts_available',
+  'embedded_products_intact',
 ];
 
 describe('previewPreflight — happy path', () => {
@@ -311,7 +312,11 @@ const CASES: Case[] = [
           : f
       ),
     }),
-    detail: /hash_mismatch/,
+    // The check compares the whole ledger projection, not just the hash, so a tampered
+    // valueHash now surfaces as a snapshot/ledger disagreement rather than a bare
+    // "hash_mismatch". That is the stronger statement: it also catches a row whose stored
+    // hash does not describe its own value.
+    detail: /embedded snapshot does not match the stored fact/,
   },
   {
     name: 'an embedded fact is no longer approved',

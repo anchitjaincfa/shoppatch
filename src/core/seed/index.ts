@@ -85,9 +85,24 @@ export * from './identity';
 
 /**
  * BM25 parameters plus the two thresholds that decide "answer" vs "abstain".
- * `answerThreshold` is deliberately not tiny: for this corpus, an international-shipping
- * question scores between 1.9 and 2.8 against the domestic article, and answering it would
- * be worse than saying nothing.
+ *
+ * CALIBRATED, and the numbers were verified by replaying the whole corpus through the real
+ * runtime (see src/core/bootstrap/calibrate.ts), not by reasoning about them:
+ *
+ *  - `answerThreshold: 3.2` — every question the corpus expects an answer to scores 3.6+ once
+ *    the article keywords are discriminative, and the highest score any question the corpus
+ *    expects an abstention from reaches is 3.0. The gap is real, not a hairline.
+ *  - `ambiguityMargin: 0.8` — the smallest winning margin among the answered questions is 1.1
+ *    (art.returns_window over art.exchange_process). Anything tighter than 0.8 was a genuine
+ *    coin-flip between two articles and is better abstained.
+ *  - `k1`/`b` are stock Okapi values. They were left alone on purpose: retuning them is a
+ *    global change to every score at once, and every ranking problem this corpus actually had
+ *    turned out to be a keyword problem — an article claiming a token it could not answer for.
+ *
+ * ★ IMPORTANT: the international-shipping abstention does NOT rest on these numbers. It is
+ *   decided before retrieval runs, by INTERNATIONAL_SHIPPING_OBJECTION in playbooks.ts.
+ *   Threshold tuning alone could never be robust there — "ship to germany" shares almost every
+ *   content word with the domestic rate card.
  */
 export const RETRIEVAL: RetrievalConfig = {
   answerThreshold: 3.2,
@@ -373,6 +388,7 @@ export function validateSeed(seed: Seed = buildSeed()): SeedIssue[] {
   const templateById = new Map(seed.templates.map((t) => [t.id as string, t]));
   const factKeysPresent = new Set(seed.facts.map((f) => f.key as string));
   const approvedKeys = new Set(seed.manifest.facts.map((f) => f.key as string));
+  const deliberatelyMissing = new Set(seed.deliberatelyMissingFactKeys.map((k) => k as string));
 
   // ── copy references ──
   for (const t of seed.templates) {
@@ -420,6 +436,17 @@ export function validateSeed(seed: Seed = buildSeed()): SeedIssue[] {
         err(`article:${a.id}`, `leaves fact slot "${slot}" unbound`);
       }
     }
+    // ★ Retrieval branch (e) renders a retrieved article's template with an EMPTY product map:
+    //   it is the POLICY path and has no product in hand. So an article bound to a template
+    //   with product slots is a guaranteed RuntimeManifestError the first time it is retrieved.
+    //   Product templates are reached by topic from the CATALOG branch instead.
+    if (t.productSlots.length > 0) {
+      err(
+        `article:${a.id}`,
+        `binds template ${t.id}, which declares product slots — a retrieved article is rendered ` +
+          `without any product, so this would throw at render time in front of a shopper`
+      );
+    }
   }
 
   // ── playbook slot subset rule ──
@@ -431,10 +458,20 @@ export function validateSeed(seed: Seed = buildSeed()): SeedIssue[] {
       }
     }
     for (const o of p.knownObjections) {
-      if (!approvedKeys.has(o.requiredFactKey as string)) {
+      // ★ An objection whose only authorized answer does not exist yet is a FIRST-CLASS state,
+      //   not a defect — it is how the corpus expresses "our shoppers ask this and we have
+      //   never written the answer down", and it is what makes the bot abstain deterministically
+      //   instead of letting BM25 hand the shopper a confidently-cited wrong article. It is only
+      //   legal when the key is declared in `deliberatelyMissingFactKeys`, so it can never be a
+      //   silent typo.
+      if (
+        !approvedKeys.has(o.requiredFactKey as string) &&
+        !deliberatelyMissing.has(o.requiredFactKey as string)
+      ) {
         err(
           `playbook:${p.id}`,
-          `objection "${o.label}" requires fact key "${o.requiredFactKey}" with no approved revision`
+          `objection "${o.label}" requires fact key "${o.requiredFactKey}" with no approved ` +
+            `revision, and it is not declared in deliberatelyMissingFactKeys`
         );
       }
     }

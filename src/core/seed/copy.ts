@@ -157,8 +157,17 @@ export const APPROVED_COPY: ApprovedCopy[] = [
   // Phrased so it reads correctly whether the fee renders as "free" or as "$4.95".
   { id: COPY_IDS.exchangeFeeConnective, text: ' and the shipping on the swap is ' },
   {
+    // ★ CALIBRATION NOTE. This used to read "We hold your replacement size the moment you start
+    //   the exchange, so you won't lose it to stock while the first pair is in transit."
+    //
+    //   That is an INVENTORY COMMITMENT, and no fact in the corpus backs it — the exchange
+    //   article binds a return window and a fee, neither of which says anything about reserving
+    //   stock. The runtime's per-segment claim check catches it (claims.ts, topic 'stock'), and
+    //   it is right to: reviewed copy is written once and bound to facts many times, so a
+    //   sentence can drift next to citations that have nothing to do with what it promises.
+    //   Rewritten to describe the PROCESS, which the bound facts do support.
     id: COPY_IDS.exchangeOutro,
-    text: ". We hold your replacement size the moment you start the exchange, so you won't lose it to stock while the first pair is in transit.",
+    text: ". You can start it from your order confirmation email, and the replacement goes out as soon as the first pair is scanned by the carrier.",
   },
 
   // ── warranty ─────────────────────────────────────────────────────────────

@@ -191,13 +191,33 @@ describe('playbooks', () => {
     }
   });
 
-  it('answers every known objection from an approved fact', () => {
+  it('answers every known objection from an approved fact, except the deliberately unauthorized ones', () => {
     const approved = new Set(seed.manifest.facts.map((f) => f.key as string));
+    const deliberatelyAbsent = new Set(seed.deliberatelyMissingFactKeys.map((k) => k as string));
+
     for (const p of PLAYBOOKS) {
       for (const o of p.knownObjections) {
-        expect(approved.has(o.requiredFactKey as string), `${p.id}/${o.label}`).toBe(true);
+        const key = o.requiredFactKey as string;
+        // An objection whose fact is deliberately absent is not a defect — it is the
+        // storyline. Routing international-shipping questions to an objection that requires
+        // an unauthorized fact is what makes the abstention deterministic and robust to
+        // phrasing, instead of depending on a retrieval threshold that a paraphrase can beat.
+        expect(
+          approved.has(key) || deliberatelyAbsent.has(key),
+          `${p.id}/${o.label} requires ${key}, which is neither approved nor deliberately absent`
+        ).toBe(true);
       }
     }
+  });
+
+  it('keeps the international objection unauthorized — the absence is load-bearing', () => {
+    const approved = new Set(seed.manifest.facts.map((f) => f.key as string));
+    const objections = PLAYBOOKS.flatMap((p) => p.knownObjections);
+    const intl = objections.find((o) => o.label === 'international_shipping');
+
+    expect(intl, 'the international objection must exist to route these questions').toBeDefined();
+    expect(approved.has(intl!.requiredFactKey as string)).toBe(false);
+    expect(seed.deliberatelyMissingFactKeys).toContain(intl!.requiredFactKey);
   });
 
   it('declares the three escalation triggers the guardrails act on', () => {

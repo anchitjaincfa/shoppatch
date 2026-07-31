@@ -6,6 +6,7 @@
  */
 
 import { canonicalHash } from '@/core/hash';
+import { productContentHash } from '@/store/semantics';
 import {
   actorId,
   articleId,
@@ -222,8 +223,18 @@ export function snapshotOf(fact: PolicyFact): FactSnapshot {
 }
 
 // ── products ──
+/**
+ * contentHash must be computed over the whole snapshot, per the scope named in types.ts.
+ * Hashing only {sku, revision} — as this fixture originally did — would let price, stock or
+ * title change without the hash noticing, which is precisely the drift the check exists to
+ * catch. Built through the store's helper so the fixture cannot disagree with production.
+ */
+function product(spec: Omit<ProductSnapshot, 'contentHash'>): ProductSnapshot {
+  return { ...spec, contentHash: productContentHash(spec as ProductSnapshot) };
+}
+
 export const PRODUCTS: ProductSnapshot[] = [
-  {
+  product({
     id: productId('prd_trail_10'),
     sku: 'TR-10',
     title: 'Trailhead Runner 10',
@@ -233,8 +244,7 @@ export const PRODUCTS: ProductSnapshot[] = [
     currency: 'USD',
     stockQty: 12,
     revision: 1,
-    contentHash: canonicalHash({ sku: 'TR-10', revision: 1 }),
-  },
+  }),
 ];
 
 // ── base manifest / version ──

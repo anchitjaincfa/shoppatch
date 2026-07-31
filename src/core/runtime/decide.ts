@@ -61,7 +61,8 @@ import {
 } from './facts';
 import { applyGuardrails, type GuardrailVerdict } from './guardrails';
 import { classifyIntent } from './intent';
-import { matchProducts } from './products';
+import { manifestErrors, validateManifest, type ManifestIssue } from './validate';
+import { matchProducts, type SubstitutionPolicy } from './products';
 import { buildCopyIndex, citationsOf, renderNodes, renderText, type RenderContext } from './render';
 import { buildSearchIndex, compareIds, searchArticles, type SearchIndex } from './retrieval';
 import { extractSlots, sortRecord } from './slots';
@@ -69,6 +70,18 @@ import { extractSlots, sortRecord } from './slots';
 export interface RuntimeOptions {
   /** Pass a memoized index to avoid rebuilding per turn. Purely a performance affordance. */
   index?: SearchIndex;
+  /**
+   * Pre-computed validation, so a caller that already validated at compile time does not pay
+   * for it every turn. Semantics are identical either way — the runtime refuses to answer from
+   * a manifest with `error`-severity issues.
+   */
+  validation?: readonly ManifestIssue[];
+  /**
+   * Which attributes a substitute must preserve. See SubstitutionPolicy: the default refuses
+   * almost every substitution, because the frozen contract gives the merchant nowhere to
+   * declare this and guessing produces exactly the "here's a wide fit instead" failure.
+   */
+  substitution?: SubstitutionPolicy;
   /**
    * Explicit CopyId per role, for a compiler whose registry uses neither shipped naming
    * convention. Always preferred over the convention table — no guessing.
@@ -105,7 +118,94 @@ interface Emission {
   handledObjection?: string | null;
 }
 
+/**
+ * Entry point. Two things happen here that never happen deeper in:
+ *
+ *  1. THE MANIFEST IS VALIDATED. `error`-severity issues (duplicate ids, a rendered fact slot
+ *     nobody declared, a missing copy reference) mean the knowledge base is not fit to answer
+ *     from, so every turn abstains until it is fixed.
+ *  2. A RuntimeManifestError IS CONVERTED TO AN ABSTENTION. The renderer throws rather than
+ *     emit something it cannot vouch for; that must never surface as an exception in a caller's
+ *     chat loop. Genuine programming errors are deliberately NOT caught — a bug must not be
+ *     able to disguise itself as an honest abstention.
+ */
 export function decideTurn(input: RuntimeInput, options: RuntimeOptions = {}): RuntimeOutput {
+  const issues = options.validation ?? validateManifest(input.manifest);
+  if (manifestErrors(issues).length > 0) return failClosed(input);
+  try {
+    return decideValidTurn(input, options);
+  } catch (error) {
+    if (error instanceof RuntimeManifestError) return failClosed(input);
+    throw error;
+  }
+}
+
+/**
+ * The last line of defence: a complete, honest frame built without touching anything that could
+ * fail. If even the approved fallback copy is unavailable, this emits ZERO segments and an empty
+ * renderedText — a caller showing nothing is recoverable, a caller showing invented text is not.
+ */
+function failClosed(input: RuntimeInput): RuntimeOutput {
+  const reason: GapReasonCode = 'missing_required_fact';
+  const actions: PerformedAction[] = [{ kind: 'abstention', reason }];
+
+  let segments: RenderedSegment[] = [];
+  try {
+    const copy = fallbackCopyFor(buildCopyIndex(input.manifest.copy), reason);
+    segments = renderNodes([{ kind: 'copy', copyId: copy.id }], {
+      copy: buildCopyIndex(input.manifest.copy),
+      facts: new Map(),
+      products: new Map(),
+    });
+  } catch {
+    segments = [];
+  }
+
+  const threshold = Number.isFinite(input.manifest.retrieval?.answerThreshold)
+    ? input.manifest.retrieval.answerThreshold
+    : 0;
+
+  return {
+    stateAfter: {
+      activePlaybookId: input.stateBefore.activePlaybookId,
+      slots: sortRecord(input.stateBefore.slots),
+      turnNumber: input.stateBefore.turnNumber + 1,
+      handledObjections: [...input.stateBefore.handledObjections].sort(compareIds),
+    },
+    frame: {
+      intent: 'unknown',
+      playbookId: null,
+      objections: [],
+      requiredSlots: [],
+      slotsBefore: sortRecord(input.stateBefore.slots),
+      slotUpdates: [],
+      slotsAfter: sortRecord(input.stateBefore.slots),
+      missingSlots: [],
+      outcome: 'abstain',
+      reasonCode: reason,
+      retrieval: {
+        candidates: [],
+        topScore: null,
+        secondScore: null,
+        threshold,
+        selectedArticleId: null,
+        factResolutions: [],
+      },
+      productCandidates: [],
+      actions,
+      acts: deriveActs(actions),
+      askedSlot: null,
+      escalationTriggerId: null,
+      firedGuardrail: null,
+      segments,
+      renderedText: renderText(segments),
+      engine: ENGINE,
+      engineMode: 'deterministic',
+    },
+  };
+}
+
+function decideValidTurn(input: RuntimeInput, options: RuntimeOptions): RuntimeOutput {
   const { manifest, overlay, stateBefore, shopperMessage } = input;
 
   const copyIndex = buildCopyIndex(manifest.copy);
@@ -198,6 +298,20 @@ export function decideTurn(input: RuntimeInput, options: RuntimeOptions = {}): R
   const copySegments = (copy: ApprovedCopy): RenderedSegment[] =>
     renderNodes([{ kind: 'copy', copyId: copy.id }], ctx());
 
+  /**
+   * An abstention's REASON is evidence (it becomes a GapEvent and drives the patch queue), so a
+   * manifest that cannot supply the fallback wording must not also destroy the reason. The turn
+   * still abstains, honestly labelled, with no text rather than invented text.
+   */
+  const abstentionSegments = (reason: GapReasonCode): RenderedSegment[] => {
+    try {
+      return copySegments(fallbackCopyFor(copyIndex, reason, copyOverrides));
+    } catch (error) {
+      if (error instanceof RuntimeManifestError) return [];
+      throw error;
+    }
+  };
+
   const abstain = (
     reason: GapReasonCode,
     extra: Omit<Emission, 'outcome' | 'reasonCode' | 'segments' | 'actions'> = {}
@@ -206,7 +320,7 @@ export function decideTurn(input: RuntimeInput, options: RuntimeOptions = {}): R
       ...extra,
       outcome: 'abstain',
       reasonCode: reason,
-      segments: copySegments(fallbackCopyFor(copyIndex, reason, copyOverrides)),
+      segments: abstentionSegments(reason),
       actions: [{ kind: 'abstention', reason }],
     });
 
@@ -219,7 +333,14 @@ export function decideTurn(input: RuntimeInput, options: RuntimeOptions = {}): R
       // CONTRACT NOTE: 'guardrail_block' is a ReasonCode but not a GapReasonCode, so the frame
       // reports the guardrail while the abstention action carries the honest underlying gap.
       reasonCode: 'guardrail_block',
-      segments: copySegments(copyForRole(copyIndex, 'fallback.guardrail_block', copyOverrides)),
+      segments: (() => {
+        try {
+          return copySegments(copyForRole(copyIndex, 'fallback.guardrail_block', copyOverrides));
+        } catch (error) {
+          if (error instanceof RuntimeManifestError) return [];
+          throw error;
+        }
+      })(),
       actions: [{ kind: 'abstention', reason }],
       firedGuardrail: verdict.fired,
       factResolutions: [...(extra.factResolutions ?? []), ...verdict.consulted],
@@ -344,6 +465,7 @@ export function decideTurn(input: RuntimeInput, options: RuntimeOptions = {}): R
       playbook,
       slots: slots.slotsAfter,
       query: shopperMessage,
+      substitution: options.substitution,
     });
     evaluatedProducts = match.candidates;
 

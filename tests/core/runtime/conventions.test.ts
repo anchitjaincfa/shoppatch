@@ -20,6 +20,7 @@ import {
   initialState,
   makeInput,
   makeManifest,
+  reviseProduct,
 } from './fixtures';
 import { assertFrameSound } from './grounding';
 
@@ -36,14 +37,11 @@ describe('vocabulary tolerances', () => {
 
   it('matches an attribute given as a delimited set of values', () => {
     // A single catalog row covering many sizes, the common real-world shape.
-    const multiSize: ProductSnapshot[] = PRODUCTS.map((p) => ({
-      ...p,
-      attributes: {
-        surface: p.attributes.surface,
-        color: p.attributes.color,
-        sizes: '9|10|11',
-      },
-    }));
+    const multiSize: ProductSnapshot[] = PRODUCTS.map((p) =>
+      reviseProduct(p, {
+        attributes: { surface: p.attributes.surface, color: p.attributes.color, sizes: '9|10|11' },
+      })
+    );
     const manifest = makeManifest({ products: multiSize });
     const { frame } = runTurn(makeInput('black trail shoes in size 11', { manifest }));
     assertFrameSound(frame, manifest);
@@ -52,10 +50,11 @@ describe('vocabulary tolerances', () => {
   });
 
   it('reports a delimited-set mismatch honestly in the trace', () => {
-    const narrow: ProductSnapshot[] = PRODUCTS.map((p) => ({
-      ...p,
-      attributes: { ...p.attributes, size: undefined as unknown as string, sizes: '9|10' },
-    }));
+    const narrow: ProductSnapshot[] = PRODUCTS.map((p) =>
+      reviseProduct(p, {
+        attributes: { surface: p.attributes.surface, color: p.attributes.color, sizes: '9|10' },
+      })
+    );
     const manifest = makeManifest({ products: narrow });
     const { frame } = runTurn(makeInput('black trail shoes in size 11', { manifest }));
     expect(frame.productCandidates.every((c) => c.rejectedBecause !== null)).toBe(true);
@@ -109,11 +108,18 @@ describe('copy resolution', () => {
     });
   });
 
-  it('throws rather than invent an apology when no fallback copy exists at all', () => {
+  it('emits nothing rather than invent an apology when no fallback copy exists at all', () => {
+    // A manifest with no approved way to say "I don't know" is unusable, but the caller still
+    // gets a complete, honest frame: abstain, zero segments, empty text. Never an exception in
+    // a chat loop, and never a sentence this runtime made up.
     const manifest = makeManifest({
       copy: COPY.filter((c) => !/fallback|abstain/.test(String(c.id))),
     });
-    expect(() => runTurn(makeInput('qqqq zzzz', { manifest }))).toThrow(RuntimeManifestError);
+    const { frame } = runTurn(makeInput('qqqq zzzz', { manifest }));
+    expect(frame.outcome).toBe('abstain');
+    expect(frame.segments).toEqual([]);
+    expect(frame.renderedText).toBe('');
+    expect(frame.actions).toEqual([{ kind: 'abstention', reason: 'below_threshold' }]);
   });
 });
 
@@ -153,7 +159,8 @@ describe('reviewed product templates', () => {
       makeInput('do you have the black trail shoe in size 11', {
         manifest,
         stateBefore: initialState(),
-      })
+      }),
+      { substitution: { varyAttributes: ['color'] } }
     );
     assertFrameSound(frame, manifest);
     expect(frame.reasonCode).toBe('out_of_stock_offered_alternative');
