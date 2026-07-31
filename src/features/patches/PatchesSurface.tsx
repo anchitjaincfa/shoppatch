@@ -178,7 +178,11 @@ function PatchesWorkspace() {
           <>
             <Badge variant="accent">{openClusters} open clusters</Badge>
             <Badge variant="outline">{data.patches.length} patches</Badge>
-            {awaitingFacts > 0 ? <Badge variant="warn">{awaitingFacts} awaiting facts</Badge> : null}
+            {/* Neutral, like every other count here. A patch stopped on an unknown fact is
+                not a problem the merchant is being asked to fix. */}
+            {awaitingFacts > 0 ? (
+              <Badge variant="outline">{awaitingFacts} awaiting facts</Badge>
+            ) : null}
             <Badge variant="outline">{testedCount} tested</Badge>
             <Badge variant={approvedCount > 0 ? 'ok' : 'outline'}>{approvedCount} approved</Badge>
           </>

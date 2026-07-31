@@ -9,7 +9,7 @@
 
 import { ENGINE } from '@/core/engine-version';
 import { canonicalHash } from '@/core/hash';
-import { computeSummaryHash, summarizeResults } from '@/core/evals';
+import { computeSummaryHash, runEval, summarizeResults } from '@/core/evals';
 import {
   actorId,
   analysisRunId,
@@ -26,7 +26,9 @@ import {
   iso,
   patchId,
   playbookId,
+  policyTaskId,
   scenarioId,
+  sourceId,
   suiteId,
   suiteVersionId,
   templateId,
@@ -52,18 +54,22 @@ import type {
   GapCluster,
   GapId,
   Iso8601,
+  EvalSuiteVersion,
   Patch,
   PatchApproval,
   PolicyFact,
+  PolicyTask,
+  ProvenanceSource,
   ReasonCode,
+  RevocationOverlay,
   RuntimeSnapshotRef,
-  ScenarioId,
+  Scenario,
   SlotName,
   StoreContext,
   TemplateSlot,
   VersionId,
 } from '@/core/types';
-import type { StoreSeed } from '@/store/semantics';
+import { canonicalSuiteContentHash, type StoreSeed } from '@/store/semantics';
 
 // ── clock ────────────────────────────────────────────────────────────────────
 
@@ -124,8 +130,19 @@ export const ATTESTATION: AuthoritativeProvenance = {
  * abstains with 'below_threshold' on an unrelated question, and escalates on "manager".
  */
 export const RETURNS_WINDOW_KEY = 'returns.window';
+export const SHIPPING_INTERNATIONAL_KEY = 'shipping.international';
 
-export function makeManifest(facts: FactSnapshot[] = []): BrainManifest {
+/**
+ * `shipping: true` adds a SECOND article — the one a patch would add — so a candidate
+ * manifest can genuinely answer a question the base manifest genuinely cannot. That is what
+ * makes a 'fixed' scenario, and therefore a non-vacuous eval run, expressible here at all:
+ * the store now RE-EXECUTES every run it is handed, so a fixture cannot simply assert an
+ * outcome it never produced.
+ */
+export function makeManifest(
+  facts: FactSnapshot[] = [],
+  options: { shipping?: boolean } = {}
+): BrainManifest {
   return {
     templates: [
       {
@@ -139,11 +156,31 @@ export function makeManifest(facts: FactSnapshot[] = []): BrainManifest {
         factSlots: [{ slot: templateSlot('window'), accepts: ['window'] }],
         productSlots: [],
       },
+      ...(options.shipping
+        ? [
+            {
+              id: templateId('tpl_shipping'),
+              name: 'international shipping answer',
+              topic: 'shipping',
+              nodes: [
+                { kind: 'copy' as const, copyId: copyId('copy.policy.shipping_intro') },
+                { kind: 'fact' as const, slot: templateSlot('intl') },
+              ],
+              factSlots: [
+                { slot: templateSlot('intl'), accepts: ['boolean' as const] },
+              ],
+              productSlots: [],
+            },
+          ]
+        : []),
     ],
     copy: [
       { id: copyId('copy.fallback.generic'), text: 'I do not want to guess on that.' },
       { id: copyId('copy.escalation.handoff'), text: 'Let me get a human to help.' },
       { id: copyId('copy.policy.returns_intro'), text: 'Our return window is ' },
+      ...(options.shipping
+        ? [{ id: copyId('copy.policy.shipping_intro'), text: 'International shipping: ' }]
+        : []),
     ],
     articles: [
       {
@@ -156,6 +193,22 @@ export function makeManifest(facts: FactSnapshot[] = []): BrainManifest {
         factBindings: { [templateSlot('window')]: factKey(RETURNS_WINDOW_KEY) },
         createdAt: at(0),
       },
+      ...(options.shipping
+        ? [
+            {
+              id: articleId('art_shipping'),
+              workspaceId: WORKSPACE_ID,
+              title: 'International shipping',
+              topic: 'shipping',
+              keywords: ['ship', 'shipping', 'international', 'antarctica'],
+              templateId: templateId('tpl_shipping'),
+              factBindings: {
+                [templateSlot('intl')]: factKey(SHIPPING_INTERNATIONAL_KEY),
+              },
+              createdAt: at(0),
+            },
+          ]
+        : []),
     ],
     facts,
     products: [],
@@ -190,6 +243,15 @@ export function returnsWindowFact(days = 30) {
     key: RETURNS_WINDOW_KEY,
     revision: 1,
     value: { type: 'window', days },
+  });
+}
+
+/** The fact a patch would authorize: the answer the base version does not have. */
+export function shippingInternationalFact(value = true) {
+  return makeApprovedFact({
+    key: SHIPPING_INTERNATIONAL_KEY,
+    revision: 1,
+    value: { type: 'boolean', value },
   });
 }
 
@@ -341,6 +403,36 @@ export function snapshotOf(fact: ApprovedFact): FactSnapshot {
   };
 }
 
+export function makeSource(input: { id: string; addedAt?: Iso8601 }): ProvenanceSource {
+  return {
+    id: sourceId(input.id),
+    workspaceId: WORKSPACE_ID,
+    kind: 'approved_document',
+    label: 'Carrier agreement',
+    detail: 'pasted contract text',
+    addedBy: ACTOR.id,
+    addedAt: input.addedAt ?? at(0),
+  };
+}
+
+export function makePolicyTask(input: {
+  id: string;
+  factKey?: string;
+  status?: PolicyTask['status'];
+}): PolicyTask {
+  return {
+    id: policyTaskId(input.id),
+    workspaceId: WORKSPACE_ID,
+    factKey: factKey(input.factKey ?? SHIPPING_INTERNATIONAL_KEY),
+    raisedByClusterId: null,
+    raisedByPatchId: null,
+    status: input.status ?? 'open',
+    assignedTo: null,
+    createdAt: at(0),
+    resolvedFactId: null,
+  };
+}
+
 // ── conversations & frames ───────────────────────────────────────────────────
 
 export function makeConversation(input: {
@@ -489,7 +581,56 @@ export function makePatch(input: {
   };
 }
 
-/** Per-scenario truth table. The summary is DERIVED from it, never asserted alongside it. */
+/**
+ * ── EVAL RUNS ARE EXECUTED HERE, NOT DESCRIBED ───────────────────────────────
+ *
+ * The store re-runs every EvalRun it is handed and stores what IT observed, so a fixture
+ * that merely asserted `passed: true` would be refused — which is exactly the point of the
+ * check. `executeEvalRun` therefore drives the real `runEval` over the real manifests, and
+ * the outcomes below are properties of the fixture corpus rather than of this file:
+ *
+ *   scn_stable  ('what is your return window')  base ANSWERS  — the seed manifest binds it
+ *   scn_gap     ('do you ship to antarctica')   base ABSTAINS — no article covers it
+ *
+ * A candidate built with `{ shipping: true }` plus the shipping fact FIXES scn_gap and keeps
+ * scn_stable passing. A candidate that drops the returns fact REGRESSES scn_stable. Both are
+ * real behaviour changes the runner discovers, not labels this file applies.
+ */
+export function executeEvalRun(input: {
+  id: string;
+  patchId: string;
+  patchRevision: number;
+  baseVersion: BrainVersion;
+  candidateVersion?: BrainVersion | null;
+  suiteVersion: EvalSuiteVersion;
+  overlay?: RevocationOverlay;
+  createdAt?: Iso8601;
+}): EvalRun {
+  const overlay: RevocationOverlay = input.overlay ?? {
+    generation: 0,
+    revokedFactIds: [],
+    updatedAt: at(0),
+  };
+  const variant = (version: BrainVersion) => ({
+    versionId: version.id,
+    manifest: version.manifest,
+    manifestHash: version.manifestHash,
+    overlay,
+  });
+  return runEval({
+    id: evalRunId(input.id),
+    workspaceId: WORKSPACE_ID,
+    botId: BOT_ID,
+    base: variant(input.baseVersion),
+    candidate: input.candidateVersion ? variant(input.candidateVersion) : null,
+    suiteVersion: input.suiteVersion,
+    patchId: patchId(input.patchId),
+    patchRevision: input.patchRevision,
+    createdAt: input.createdAt ?? at(0),
+  });
+}
+
+/** Per-scenario truth table for a FABRICATED run — see `fabricateEvalRun`. */
 export interface ScenarioOutcome {
   id: string;
   basePassed: boolean;
@@ -507,31 +648,26 @@ function evalResult(id: string, variant: 'base' | 'candidate', passed: boolean):
 }
 
 /**
- * Builds an EvalRun the way the real evaluator would: results first, then the partition and
- * the summary hash derived from them via '@/core/evals'. The store rejects any run whose
- * summary does not follow from its own results, so a fixture that fabricated a clean
- * summary would simply be refused — which is the point.
+ * A run that was never executed: INVENTED per-scenario verdicts, with the partition and the
+ * summary hash derived from them so that every hash in it checks out against every other.
+ *
+ * This is precisely the artefact an attacker with a store handle would construct — internal
+ * consistency is free — and it exists here so the suite can prove the store refuses it.
  */
-export function makeEvalRun(input: {
+export function fabricateEvalRun(input: {
   id: string;
   patchId: string;
   patchRevision: number;
   base: RuntimeSnapshotRef;
   candidate: RuntimeSnapshotRef;
-  regressed?: ScenarioId[];
   scenarios?: ScenarioOutcome[];
   suiteVersionId?: string;
   suiteContentHash?: ContentHash;
   createdAt?: Iso8601;
 }): EvalRun {
   const scenarios: ScenarioOutcome[] = input.scenarios ?? [
-    { id: 'scn_stable', basePassed: true, candidatePassed: true },
-    { id: 'scn_gap', basePassed: false, candidatePassed: true },
-    ...(input.regressed ?? []).map((id) => ({
-      id: String(id),
-      basePassed: true,
-      candidatePassed: false,
-    })),
+    { id: SCN_STABLE, basePassed: true, candidatePassed: true },
+    { id: SCN_GAP, basePassed: false, candidatePassed: true },
   ];
 
   const results: EvalResult[] = [
@@ -601,25 +737,62 @@ export function makeApproval(input: {
   };
 }
 
-export function makeSuiteVersion(input: { id: string; suiteId: string; revision?: number }) {
-  const scenarios = [
+/**
+ * A suite the store will actually accept: non-empty, every scenario asserting something, and
+ * a contentHash in the store's normative scope. Both scenarios are answerable questions —
+ * one the seed manifest can answer today, one it cannot — so a run over this suite says
+ * something about the corpus rather than passing vacuously.
+ */
+export const SCN_STABLE = 'scn_stable';
+export const SCN_GAP = 'scn_gap';
+
+export function makeSuiteScenarios(): Scenario[] {
+  return [
     {
-      id: scenarioId('scn_stable'),
-      name: 'stable',
+      id: scenarioId(SCN_STABLE),
+      name: 'answers the return window it has always known',
       playbookId: null,
-      shopperUtterances: ['do you ship to canada?'],
+      shopperUtterances: [ANSWERABLE_QUESTION],
       initialSlots: {} as Record<SlotName, string>,
-      assertions: [],
-      origin: 'seed' as const,
+      assertions: [
+        { scope: 'final', assertion: { kind: 'must_have_outcome', outcome: 'respond' } },
+        {
+          scope: 'final',
+          assertion: { kind: 'must_cite_fact', factKey: factKey(RETURNS_WINDOW_KEY) },
+        },
+      ],
+      origin: 'seed',
+    },
+    {
+      id: scenarioId(SCN_GAP),
+      name: 'answers international shipping once it is authorized',
+      playbookId: null,
+      shopperUtterances: [UNANSWERABLE_QUESTION],
+      initialSlots: {} as Record<SlotName, string>,
+      assertions: [
+        { scope: 'final', assertion: { kind: 'must_have_outcome', outcome: 'respond' } },
+      ],
+      origin: 'seed',
     },
   ];
+}
+
+export function makeSuiteVersion(input: {
+  id: string;
+  suiteId: string;
+  revision?: number;
+  scenarios?: Scenario[];
+  /** Set to break the contentHash on purpose. */
+  contentHash?: ContentHash;
+}): EvalSuiteVersion {
+  const scenarios = input.scenarios ?? makeSuiteScenarios();
   return {
     id: suiteVersionId(input.id),
     suiteId: suiteId(input.suiteId),
     workspaceId: WORKSPACE_ID,
     revision: input.revision ?? 1,
     scenarios,
-    contentHash: canonicalHash(scenarios),
+    contentHash: input.contentHash ?? canonicalSuiteContentHash(scenarios),
     createdAt: at(0),
   };
 }

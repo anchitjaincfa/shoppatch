@@ -33,6 +33,7 @@ import type {
   FactKey,
   Patch,
   PatchApproval,
+  EvalSuite,
   PolicyFact,
   PreflightCheck,
   PreflightReport,
@@ -55,6 +56,13 @@ export interface PreviewPreflightInput {
   overlay: RevocationOverlay;
   workspaceId: WorkspaceId;
   botId: BotId;
+  /**
+   * The workspace's suites, so `eval_run_used_current_suite` can be decided. Optional in
+   * shape only — omitting it FAILS the check rather than skipping it, exactly as the store
+   * does, because "we could not tell whether the gate was current" is not a reason to
+   * promote.
+   */
+  suites?: readonly EvalSuite[];
 }
 
 const NOT_EVALUATED = 'not evaluated — an earlier check failed';
@@ -307,6 +315,35 @@ export function previewPreflight(input: PreviewPreflightInput): PreflightReport 
     );
   } else {
     skip('embedded_products_intact');
+  }
+
+  // 15. the run must have been judged against the suite in force TODAY. A clean run against
+  //     a superseded suite is a pass on a standard the team has already replaced.
+  if (evalRun) {
+    const suites = input.suites;
+    if (!suites) {
+      push(
+        check(
+          'eval_run_used_current_suite',
+          false,
+          'the suite table was not supplied, so it cannot be shown that the eval run used the current suite version'
+        )
+      );
+    } else {
+      const suite = suites.find((s) => s.currentVersionId === evalRun.suiteVersionId) ?? null;
+      const current = suites.map((s) => `${s.id}→${s.currentVersionId}`).join(', ');
+      push(
+        check(
+          'eval_run_used_current_suite',
+          suite !== null,
+          suite !== null
+            ? `eval run used suite version ${evalRun.suiteVersionId}, which is current for suite ${suite.id}`
+            : `eval run used suite version ${evalRun.suiteVersionId}, which is not the current version of any suite (current: ${current || 'no suite published'})`
+        )
+      );
+    }
+  } else {
+    skip('eval_run_used_current_suite');
   }
 
   return { ok: checks.every((c) => c.passed), checks };

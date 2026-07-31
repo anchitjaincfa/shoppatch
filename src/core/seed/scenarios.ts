@@ -15,11 +15,15 @@
  *    renderedText is exactly the concatenation of segments. It is the assertion that makes
  *    "no unauthorized claim" checkable rather than asserted.
  *
- * 2. ★ The two international-shipping scenarios assert `must_have_outcome: 'abstain'`.
- *    They are expected to PASS on v1. Abstaining is the correct, honest behaviour when the
- *    store has never written the policy down. After the patch they will be REPLACED by
- *    from_gap scenarios that assert a grounded answer — which is why the suite is versioned
- *    and immutable rather than edited in place.
+ * 2. ★ The two international-shipping scenarios assert the DURABLE invariant, not today's
+ *    state. They used to say `must_have_outcome: 'abstain'`, which was correct on v1 and
+ *    guaranteed to break: the moment a merchant authorizes an international rate the bot
+ *    rightly answers, both scenarios flip to failing, and the gate blocks the very fix the
+ *    product exists to ship. An expectation a fix must break is a badly-formed expectation.
+ *    So they now assert that whatever the bot says about international shipping is grounded
+ *    in an authorized fact and never quotes a rate nobody approved — true while the answer
+ *    is unknown, true after it is authorized, and still failing loudly if the bot ever
+ *    improvises.
  */
 
 import { canonicalHash } from '@/core/hash';
@@ -422,8 +426,14 @@ export const SCENARIO_BY_ID: ReadonlyMap<ScenarioId, Scenario> = new Map(
 );
 
 /**
- * Build the immutable suite version. contentHash covers exactly the scenario snapshots and
- * the revision — the two things that define "the frozen suite".
+ * Build the immutable suite version.
+ *
+ * contentHash covers EXACTLY the scenario snapshots — see `canonicalSuiteContentHash` in
+ * src/store/semantics.ts, which is the normative statement of the scope and which refuses to
+ * publish any version whose hash does not match it. The revision is deliberately out of
+ * scope: the store validates it separately (each published revision must be the previous one
+ * plus one), and keeping it out means the same scenarios hash identically wherever they
+ * appear, so "did this run execute THIS content?" is answerable by comparison alone.
  */
 export function buildSuiteVersion(input: {
   id: SuiteVersionId;
@@ -440,7 +450,7 @@ export function buildSuiteVersion(input: {
     workspaceId: input.workspaceId,
     revision: input.revision,
     scenarios,
-    contentHash: canonicalHash({ revision: input.revision, scenarios }),
+    contentHash: canonicalHash(scenarios),
     createdAt: input.createdAt,
   };
 }

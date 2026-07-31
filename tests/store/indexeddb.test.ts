@@ -2,8 +2,9 @@ import 'fake-indexeddb/auto';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { IndexedDbWorkspaceStore } from '@/store/indexeddb';
+import type { Actor } from '@/core/types';
 import { runConformanceSuite } from './conformance';
-import { CONTEXT, makeSeed, makeVersion, testClock, at, freshKey } from './fixtures';
+import { ACTOR, CONTEXT, makeSeed, makeVersion, testClock, at, freshKey } from './fixtures';
 
 // Each test gets its own database so a leaked row cannot make a later test pass.
 let databaseSequence = 0;
@@ -19,8 +20,8 @@ function newStore(overrides: Partial<ConstructorParameters<typeof IndexedDbWorks
   });
 }
 
-runConformanceSuite('IndexedDbWorkspaceStore', async () => {
-  const store = newStore();
+runConformanceSuite('IndexedDbWorkspaceStore', async (actor: Actor = ACTOR) => {
+  const store = newStore({ context: { ...CONTEXT, actor } });
   // Force the connection open (and the seed to land) before the suite runs.
   await store.getWorkspace();
   return store;

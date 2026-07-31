@@ -79,4 +79,4 @@ export {
 } from './Toast';
 export { Tooltip, type TooltipProps, type TooltipSide } from './Tooltip';
 export { useMediaQuery } from './use-media-query';
-export { useMounted } from './overlay';
+export { AUTOFOCUS_ATTR, useMounted, useOverlay, type OverlayOptions } from './overlay';

@@ -17,6 +17,27 @@ interface TabsCtx {
 
 const Ctx = React.createContext<TabsCtx | null>(null);
 
+/**
+ * The next tab in `dir` that can actually be entered, wrapping once. Disabled
+ * tabs are skipped rather than landed on: `.focus()` does nothing on a disabled
+ * button, so stopping there would move the selection while leaving focus behind
+ * — the arrow key would appear to have activated a tab you cannot use.
+ * Returns undefined when nothing else is reachable.
+ */
+function reachable(
+  list: readonly string[],
+  from: number,
+  dir: 1 | -1,
+  isEnabled: (v: string) => boolean
+): string | undefined {
+  const n = list.length;
+  for (let step = 1; step <= n; step += 1) {
+    const candidate = list[(((from + dir * step) % n) + n) % n];
+    if (candidate !== undefined && isEnabled(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 function useTabs(component: string): TabsCtx {
   const ctx = React.useContext(Ctx);
   if (!ctx) throw new Error(`<${component}> must be rendered inside <Tabs>`);
@@ -127,13 +148,18 @@ export const TabsTrigger = React.forwardRef<HTMLButtonElement, TabsTriggerProps>
       const list = order.current;
       const i = list.indexOf(value);
       if (i < 0) return;
+      const enabled = (v: string) => refs.current.get(v)?.disabled === false;
+
       let next: string | undefined;
-      if (e.key === 'ArrowRight') next = list[(i + 1) % list.length];
-      else if (e.key === 'ArrowLeft') next = list[(i - 1 + list.length) % list.length];
-      else if (e.key === 'Home') next = list[0];
-      else if (e.key === 'End') next = list[list.length - 1];
-      if (!next) return;
+      if (e.key === 'ArrowRight') next = reachable(list, i, 1, enabled);
+      else if (e.key === 'ArrowLeft') next = reachable(list, i, -1, enabled);
+      else if (e.key === 'Home') next = reachable(list, -1, 1, enabled);
+      else if (e.key === 'End') next = reachable(list, list.length, -1, enabled);
+      else return;
+
+      // These four keys belong to the tablist even when there is nowhere to go.
       e.preventDefault();
+      if (!next || next === value || !enabled(next)) return;
       setValue(next);
       refs.current.get(next)?.focus();
     }
@@ -148,7 +174,10 @@ export const TabsTrigger = React.forwardRef<HTMLButtonElement, TabsTriggerProps>
         aria-controls={`${baseId}-panel-${value}`}
         tabIndex={selected ? 0 : -1}
         disabled={disabled}
-        onClick={() => setValue(value)}
+        onClick={() => {
+          if (disabled) return;
+          setValue(value);
+        }}
         onKeyDown={onKeyDown}
         className={cn(
           'inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-medium transition-colors duration-150',

@@ -15,7 +15,8 @@
  * only place it can put it is `PatchEvidence.quotedQuestion` — evidence of DEMAND. The
  * answer enters exclusively through `provideFact`, which demands an AuthoritativeProvenance
  * in the same call. `unknown` is a first-class outcome: `openPolicyTask` keeps the input
- * unknown, and the bot keeps abstaining.
+ * unknown, and the bot keeps abstaining — and `markFactUnknown` lets a merchant CHOOSE that
+ * outcome after the fact, retracting a provided value and opening the task in one step.
  */
 
 export {
@@ -35,6 +36,7 @@ export {
 
 export {
   factValueHash,
+  markFactUnknown,
   materializeFacts,
   openPolicyTask,
   provideFact,

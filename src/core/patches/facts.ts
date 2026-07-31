@@ -13,6 +13,12 @@
  *                      opened, and the bot keeps abstaining. Nobody is pressured into
  *                      inventing an answer to finish a flow.
  *
+ * `openPolicyTask` deliberately refuses an input that already has a provided value — a task
+ * that silently discarded an attested answer would be a data-loss bug. But UNKNOWN is a
+ * first-class outcome, and a merchant who has just realised their answer was wrong must be
+ * able to CHOOSE it. `markFactUnknown()` is that one-call path: retract (if provided), then
+ * open the task. It is the only composition of the two the app layer is allowed to need.
+ *
  * Everything here is PURE: functions return new objects. Persisting them is the store's
  * job (planUpdatePatch bumps `revision` and recomputes `behaviorHash`, which is what
  * invalidates any prior approval or eval run).
@@ -208,6 +214,63 @@ export function openPolicyTask(
   const next = patch.factInputs.slice();
   next[index] = { status: 'unknown', key, policyTaskId: task.id };
   return { ok: true, value: { patch: withInputs(patch, next), task } };
+}
+
+/**
+ * The COMPLETE unknown path: works whether the input is currently unknown or provided.
+ *
+ * `openPolicyTask` refuses a provided input on purpose (see above), which left the UI's
+ * "Withdraw — I don't know yet" control unable to do anything at all: there was no retract
+ * action exposed anywhere above core, so the only reachable transition was one-way into a
+ * provided value. This is the transition the merchant is actually offered, so it is one
+ * function, applied atomically to the patch by the caller in a single `updatePatch`.
+ *
+ * Retracting first is what makes it safe: `retractFact` drops the value AND clears
+ * `candidateVersionId` / `approvedEvalRunId`, so a candidate compiled from the withdrawn
+ * answer cannot survive the withdrawal.
+ *
+ * @param existingTask an OPEN task already raised by this patch for this key, if any. Passed
+ *        in rather than looked up because this module is pure and does no I/O. Reusing it
+ *        keeps a merchant toggling provide/withdraw from minting a pile of duplicate tasks
+ *        for one question; the returned `task` is then that same row, unchanged.
+ */
+export function markFactUnknown(
+  patch: Patch,
+  key: FactKey,
+  assignedTo: ActorId | null,
+  clock: () => number,
+  ids: IdFactory,
+  existingTask: PolicyTask | null = null
+): OpResult<OpenPolicyTaskResult> {
+  const index = patch.factInputs.findIndex((i) => i.key === key);
+  if (index < 0) {
+    return fail('not_found', `patch ${patch.id} does not require fact '${key}'`);
+  }
+
+  let base = patch;
+  if (patch.factInputs[index].status === 'provided') {
+    const retracted = retractFact(patch, key);
+    if (!retracted.ok) return retracted;
+    base = retracted.value;
+  }
+
+  const opened = openPolicyTask(base, key, assignedTo, clock, ids);
+  if (!opened.ok) return opened;
+
+  const reusable =
+    existingTask &&
+    existingTask.status === 'open' &&
+    existingTask.factKey === key &&
+    existingTask.raisedByPatchId === patch.id
+      ? existingTask
+      : null;
+  if (!reusable) return opened;
+
+  // Point the input at the task that already exists instead of the one just minted. The
+  // behaviorHash is recomputed from the rewritten inputs, exactly as the store will do.
+  const next = base.factInputs.slice();
+  next[index] = { status: 'unknown', key, policyTaskId: reusable.id };
+  return { ok: true, value: { patch: withInputs(base, next), task: reusable } };
 }
 
 /** Every key still unknown — i.e. what the merchant still owes before this patch can compile. */

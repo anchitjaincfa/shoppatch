@@ -26,6 +26,12 @@ export interface DrawerProps {
   /** Right-aligned slot in the header, e.g. a ProvenanceBadge. */
   headerAside?: React.ReactNode;
   footer?: React.ReactNode;
+  /**
+   * Where focus should land on open. Without it, focus goes to the first
+   * focusable in the panel (skipping tooltip triggers, which would open their
+   * tooltip over the panel), and failing that the panel itself.
+   */
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
   className?: string;
   children?: React.ReactNode;
 }
@@ -43,6 +49,7 @@ export function Drawer({
   width = 'md',
   headerAside,
   footer,
+  initialFocusRef,
   className,
   children,
 }: DrawerProps) {
@@ -50,7 +57,7 @@ export function Drawer({
   const panelRef = React.useRef<HTMLDivElement | null>(null);
   const id = React.useId();
 
-  useOverlay({ open, onClose, panelRef });
+  useOverlay({ open, onClose, panelRef, initialFocusRef });
 
   if (!mounted || !open) return null;
 

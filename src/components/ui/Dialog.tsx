@@ -26,6 +26,11 @@ export interface DialogProps {
   /** Set false to force an explicit action (destructive confirmations). */
   dismissOnBackdrop?: boolean;
   showClose?: boolean;
+  /**
+   * Where focus should land on open. Without it, focus goes to the first
+   * focusable in the panel (the close button, usually) — never behind it.
+   */
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
   className?: string;
   children?: React.ReactNode;
 }
@@ -39,6 +44,7 @@ export function Dialog({
   footer,
   dismissOnBackdrop = true,
   showClose = true,
+  initialFocusRef,
   className,
   children,
 }: DialogProps) {
@@ -46,7 +52,7 @@ export function Dialog({
   const panelRef = React.useRef<HTMLDivElement | null>(null);
   const id = React.useId();
 
-  useOverlay({ open, onClose, panelRef });
+  useOverlay({ open, onClose, panelRef, initialFocusRef });
 
   if (!mounted || !open) return null;
 

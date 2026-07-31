@@ -68,7 +68,7 @@ npm run typecheck
 
 **No API keys. No database. No configuration.** The public demo is browser-local: state lives in IndexedDB on your device. Loading or crawling the demo creates zero server-side state — no tenants, no rows, no sessions. Your changes are invisible to every other visitor, and "Reset demo" restores the seed.
 
-A Postgres-backed authenticated workspace is **designed, not built**. The `WorkspaceStore` port and its 52-test conformance suite exist precisely so a second adapter can be held to the same semantics as the in-memory reference — but only the in-memory and IndexedDB adapters are implemented today. `DATABASE_URL` activates nothing yet.
+There is no configuration file, because there is nothing to configure. A Postgres-backed authenticated workspace is **designed, not built**: the `WorkspaceStore` port and its conformance suite exist precisely so a second adapter can be held to the same semantics as the in-memory reference, but only the in-memory and IndexedDB adapters are implemented today.
 
 ## Architecture
 

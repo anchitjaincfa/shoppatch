@@ -180,8 +180,11 @@ export function PatchEditor(props: PatchEditorProps) {
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {/* "Awaiting facts" is neutral on purpose. It is a state the product is happy to
+                sit in — amber here would read as an error the merchant has to clear, and the
+                only way to clear it faster is to invent a policy. */}
             <Badge
-              variant={approval ? 'ok' : evaluated ? 'accent' : unknown.length > 0 ? 'warn' : 'neutral'}
+              variant={approval ? 'ok' : evaluated ? 'accent' : 'neutral'}
               size="md"
             >
               {approval
@@ -330,7 +333,7 @@ export function PatchEditor(props: PatchEditorProps) {
             blocked={unknown.length > 0}
             blockedReason={
               unknown.length > 0
-                ? `${unknown.length} fact${unknown.length === 1 ? ' is' : 's are'} still unknown. That is a legitimate place to stop — the bot keeps abstaining, and nothing here will pressure you past it.`
+                ? `${unknown.length} fact${unknown.length === 1 ? ' is' : 's are'} unknown, so compiling stays blocked. That is the intended outcome of that decision, not an error to clear — the bot keeps abstaining, and nothing here will pressure you past it.`
                 : null
             }
             action={
@@ -525,7 +528,8 @@ function AuthorizationPane({
             <ShieldCheck aria-hidden="true" className="size-4 shrink-0 text-accent" />
             What the business authorizes
           </h2>
-          <Badge variant={unknown.length === 0 ? 'ok' : 'warn'}>
+          {/* Neutral while facts are unknown: this is a count, not a shortfall. */}
+          <Badge variant={unknown.length === 0 ? 'ok' : 'neutral'}>
             {total - unknown.length} of {total} authorized
           </Badge>
         </div>

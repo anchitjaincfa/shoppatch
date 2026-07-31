@@ -27,19 +27,37 @@
  * clock reports that script's `startedAt`, advancing a couple of minutes per turn. Without
  * this every gap in the corpus would carry today's date and the daily series would be a
  * single bar — technically true of the replay, and useless as a picture of the corpus.
+ *
+ * ── Failure ──────────────────────────────────────────────────────────────────
+ * Every write here returns an OpResult, and this module used to collect them into a
+ * `warnings: string[]` that its only caller then dropped on the floor before declaring the
+ * workspace `ready`. That is the worst available outcome: a workspace missing a third of its
+ * fact ledger renders as a healthy one, and every number on it is quietly wrong. So the
+ * report now names every failed write, `ok` is false if ANY of them failed, and the caller
+ * is expected to surface an error instead of a workspace. A half-seeded workspace that looks
+ * healthy is worse than an honest error.
+ *
+ * `inspectCorpus` is the other half of the same rule: it decides whether an existing database
+ * may be resumed from. "Some conversations exist" is not evidence of a complete corpus — a
+ * bootstrap killed by a closed tab leaves conversations with missing turns — so it checks
+ * that every script's conversation carries every one of its turns, and that every decision
+ * the runtime recorded as a coverage failure has the GapEvent that proves it.
  */
 
 import { DEFAULT_GAP_ANALYSIS_CONFIG, runAnalysis } from '@/core/gaps';
 import { IdFactory, conversationId, idempotencyKey } from '@/core/ids';
 import { buildSearchIndex, runTurn, type SearchIndex } from '@/core/runtime';
 import type { Seed } from '@/core/seed';
-import type {
-  Conversation,
-  ConversationState,
-  DemoWorkspaceStore,
-  Message,
-  RuntimeSnapshotRef,
-  SlotName,
+import {
+  GAP_REASON_CODES,
+  type Conversation,
+  type ConversationId,
+  type ConversationState,
+  type DemoWorkspaceStore,
+  type Message,
+  type ReasonCode,
+  type RuntimeSnapshotRef,
+  type SlotName,
 } from '@/core/types';
 
 /** Reported to the UI while seeding. `detail` is written to be read by a human, verbatim. */
@@ -67,13 +85,38 @@ export interface BootstrapInput {
   onProgress?(progress: BootstrapProgress): void;
 }
 
+/** One write that did not happen. Every field is here so the UI can say what is missing. */
+export interface BootstrapFailure {
+  step: BootstrapProgress['step'];
+  /** What the write was about — a source id, a fact key, a script's externalId. */
+  target: string;
+  code: string;
+  message: string;
+}
+
 export interface BootstrapReport {
+  /** False if ANY write failed. The caller must not present a `false` workspace as ready. */
+  ok: boolean;
   conversations: number;
   turns: number;
   gaps: number;
   clusters: number;
-  /** Non-fatal problems. A bootstrap that hit one still produced a usable workspace. */
-  warnings: string[];
+  /**
+   * Every failed OpResult, in the order it happened. Not "warnings": each one means a row
+   * the workspace is supposed to contain is absent, and every derived count is wrong by it.
+   */
+  failures: BootstrapFailure[];
+}
+
+/** One line per failure, for a status message a human can act on. */
+export function describeBootstrapFailures(report: BootstrapReport): string {
+  if (report.failures.length === 0) return '';
+  const lines = report.failures.map((f) => `${f.step} ${f.target}: ${f.code} — ${f.message}`);
+  return (
+    `Seeding the local workspace failed on ${report.failures.length} write(s), so the ` +
+    `workspace is incomplete and its numbers would be wrong:\n` +
+    lines.join('\n')
+  );
 }
 
 const TURN_SPACING_MS = 95_000;
@@ -92,14 +135,118 @@ function isAlreadyPresent(code: string): boolean {
   return code === 'immutable';
 }
 
+/** The conversation id a script is replayed under. Derived, never generated. */
+export function seededConversationId(externalId: string): ConversationId {
+  return conversationId(`cnv_${externalId}`);
+}
+
+const GAP_CODES: ReadonlySet<string> = new Set<string>(GAP_REASON_CODES);
+
+function isGapReason(code: ReasonCode): boolean {
+  return GAP_CODES.has(code);
+}
+
+/**
+ * Whether the store already holds the whole seed corpus.
+ *
+ * The old resume check was `conversations.length >= scripts.length || analysisRuns.length`,
+ * which passes for a database whose conversations are all present but half of them empty —
+ * exactly the shape a bootstrap interrupted mid-replay leaves behind. Resuming from that
+ * produces a workspace whose gap counts, trend chart and cluster sizes are all understated,
+ * with nothing anywhere saying so. So completeness is checked against what the scripts say
+ * should exist, and against the store's own invariant that a gap-coded decision carries a
+ * GapEvent.
+ */
+export interface CorpusStatus {
+  complete: boolean;
+  /** Human-readable reasons it is not. Empty iff `complete`. */
+  problems: string[];
+  conversations: number;
+  turns: number;
+  gaps: number;
+  analysisRuns: number;
+}
+
+export async function inspectCorpus(
+  store: DemoWorkspaceStore,
+  seed: Seed
+): Promise<CorpusStatus> {
+  const [conversations, botRuns, gaps, analysisRuns] = await Promise.all([
+    store.listConversations(),
+    store.listBotRuns(),
+    store.listGapEvents(),
+    store.listAnalysisRuns(),
+  ]);
+
+  const problems: string[] = [];
+  const byConversation = new Map<string, number>();
+  for (const run of botRuns) {
+    byConversation.set(run.conversationId, (byConversation.get(run.conversationId) ?? 0) + 1);
+  }
+  const present = new Set(conversations.map((c) => String(c.id)));
+
+  let missingConversations = 0;
+  let shortConversations = 0;
+  for (const script of seed.conversationScripts) {
+    const id = String(seededConversationId(script.externalId));
+    if (!present.has(id)) {
+      missingConversations += 1;
+      continue;
+    }
+    if ((byConversation.get(id) ?? 0) < script.utterances.length) {
+      shortConversations += 1;
+    }
+  }
+  if (missingConversations > 0) {
+    problems.push(`${missingConversations} of ${seed.conversationScripts.length} seeded conversations are missing`);
+  }
+  if (shortConversations > 0) {
+    problems.push(`${shortConversations} seeded conversations have fewer bot runs than their script has turns`);
+  }
+
+  // The store writes a GapEvent in the same transaction as any gap-coded BotRun, so a
+  // mismatch means rows were lost — not that the runtime decided differently.
+  const gapRunIds = new Set(gaps.map((g) => String(g.botRunId)));
+  const runIds = new Set(botRuns.map((r) => String(r.id)));
+  const uncoveredRuns = botRuns.filter(
+    (r) => isGapReason(r.frame.reasonCode) && !gapRunIds.has(String(r.id))
+  ).length;
+  const orphanGaps = gaps.filter((g) => !runIds.has(String(g.botRunId))).length;
+  if (uncoveredRuns > 0) {
+    problems.push(`${uncoveredRuns} coverage failures have no GapEvent recording them`);
+  }
+  if (orphanGaps > 0) {
+    problems.push(`${orphanGaps} gap events reference a bot run that is not in the store`);
+  }
+  if (gaps.length > 0 && analysisRuns.length === 0) {
+    problems.push('the corpus has gaps but no analysis run has ever been saved');
+  }
+
+  return {
+    complete: problems.length === 0,
+    problems,
+    conversations: conversations.length,
+    turns: botRuns.length,
+    gaps: gaps.length,
+    analysisRuns: analysisRuns.length,
+  };
+}
+
 /**
  * Seeds `store` from `seed`. Safe to call on a partially-seeded store; safe to call twice.
  *
- * @returns what was written, plus any non-fatal warnings worth showing.
+ * @returns what was written, and every write that failed. Check `report.ok`.
  */
 export async function bootstrapWorkspace(input: BootstrapInput): Promise<BootstrapReport> {
   const { store, seed, setClock, onProgress } = input;
-  const warnings: string[] = [];
+  const failures: BootstrapFailure[] = [];
+  const failed = (
+    step: BootstrapProgress['step'],
+    target: string,
+    result: { code: string; message: string }
+  ) => {
+    failures.push({ step, target, code: result.code, message: result.message });
+  };
 
   const scripts = seed.conversationScripts;
   const total = seed.sources.length + seed.facts.length + 1 + scripts.length + 1;
@@ -115,7 +262,7 @@ export async function bootstrapWorkspace(input: BootstrapInput): Promise<Bootstr
     const res = await store.insertSource(source);
     completed += 1;
     if (!res.ok && !isAlreadyPresent(res.code)) {
-      warnings.push(`source ${source.id}: ${res.message}`);
+      failed('sources', String(source.id), res);
     }
   }
 
@@ -127,7 +274,7 @@ export async function bootstrapWorkspace(input: BootstrapInput): Promise<Bootstr
     const res = await store.insertFactRevision(fact);
     completed += 1;
     if (!res.ok && !isAlreadyPresent(res.code)) {
-      warnings.push(`fact ${fact.key}@${fact.revision}: ${res.message}`);
+      failed('facts', `${fact.key}@${fact.revision}`, res);
     }
     if (completed % 4 === 0) report('facts', `Loading the attested fact ledger…`);
   }
@@ -138,7 +285,7 @@ export async function bootstrapWorkspace(input: BootstrapInput): Promise<Bootstr
     const res = await store.publishSuiteVersion(seed.suiteVersion);
     completed += 1;
     if (!res.ok && !isAlreadyPresent(res.code)) {
-      warnings.push(`suite version ${seed.suiteVersion.id}: ${res.message}`);
+      failed('suite', String(seed.suiteVersion.id), res);
     }
   }
 
@@ -163,7 +310,7 @@ export async function bootstrapWorkspace(input: BootstrapInput): Promise<Bootstr
     const startedMs = Date.parse(script.startedAt);
     setClock(startedMs);
 
-    const id = conversationId(`cnv_${script.externalId}`);
+    const id = seededConversationId(script.externalId);
     const conversation: Conversation = {
       id,
       workspaceId: seed.workspace.id,
@@ -177,7 +324,7 @@ export async function bootstrapWorkspace(input: BootstrapInput): Promise<Bootstr
     };
     const started = await store.startConversation(conversation);
     if (!started.ok && !isAlreadyPresent(started.code)) {
-      warnings.push(`conversation ${script.externalId}: ${started.message}`);
+      failed('conversations', script.externalId, started);
       completed += 1;
       continue;
     }
@@ -210,7 +357,9 @@ export async function bootstrapWorkspace(input: BootstrapInput): Promise<Bootstr
         idempotencyKey: idempotencyKey(`bootstrap:turn:${script.externalId}:${turn}`),
       });
       if (!recorded.ok) {
-        warnings.push(`turn ${script.externalId}#${turn}: ${recorded.message}`);
+        // Abandoning the rest of THIS script is right — turn n+1's state depends on turn n —
+        // but the abandoned turns are missing rows, so this is a failure, not a warning.
+        failed('conversations', `${script.externalId}#${turn}`, recorded);
         break;
       }
 
@@ -243,7 +392,7 @@ export async function bootstrapWorkspace(input: BootstrapInput): Promise<Bootstr
       botId: seed.bot.id,
     });
     const saved = await store.saveAnalysis(result.run, result.clusters);
-    if (!saved.ok) warnings.push(`analysis: ${saved.message}`);
+    if (!saved.ok) failed('analysis', String(result.run.id), saved);
     else clusterCount = result.clusters.length;
   } else {
     clusterCount = (await store.listClusters()).length;
@@ -254,10 +403,11 @@ export async function bootstrapWorkspace(input: BootstrapInput): Promise<Bootstr
   report('done', 'Workspace ready.');
 
   return {
+    ok: failures.length === 0,
     conversations: scripts.length,
     turns,
     gaps: gaps.length,
     clusters: clusterCount,
-    warnings,
+    failures,
   };
 }

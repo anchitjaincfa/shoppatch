@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { canonicalHash } from '@/core/hash';
+import { canonicalSuiteContentHash } from '@/store/semantics';
 import {
   APPROVED_COPY,
   ARTICLE_TEMPLATES,
@@ -511,9 +512,12 @@ describe('eval suite', () => {
   });
 
   it('freezes the suite with a content hash over its scenarios', () => {
+    // Scope is exactly the scenarios — the store's `canonicalSuiteContentHash`, which is
+    // what `publishSuiteVersion` verifies before a suite is allowed to gate anything.
     expect(seed.suiteVersion.contentHash).toBe(
-      canonicalHash({ revision: seed.suiteVersion.revision, scenarios: seed.suiteVersion.scenarios })
+      canonicalSuiteContentHash(seed.suiteVersion.scenarios)
     );
+    expect(seed.suiteVersion.contentHash).toBe(canonicalHash(seed.suiteVersion.scenarios));
     expect(seed.suite.currentVersionId).toBe(seed.suiteVersion.id);
   });
 

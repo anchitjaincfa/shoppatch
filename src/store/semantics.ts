@@ -17,7 +17,7 @@
  */
 
 import { ENGINE } from '@/core/engine-version';
-import { computeSummaryHash, summarizeResults } from '@/core/evals';
+import { runEval, validateSuite } from '@/core/evals';
 import { canonicalHash } from '@/core/hash';
 // One definition, in core, so the authoritative check and the advisory mirror agree.
 import { productContentHash, projectFactSnapshot } from '@/core/snapshots';
@@ -34,6 +34,7 @@ import {
   type BotRun,
   type Bps,
   type BrainVersion,
+  type Capability,
   type ClusterId,
   type ContentHash,
   type Conversation,
@@ -43,6 +44,7 @@ import {
   type DemoWorkspaceStore,
   type Deployment,
   type DeploymentTransition,
+  type EvalResult,
   type EvalRun,
   type EvalSuite,
   type EvalSuiteVersion,
@@ -69,6 +71,7 @@ import {
   type ProvenanceSource,
   type ReasonCode,
   type RevocationOverlay,
+  type Role,
   type RuntimeSnapshotRef,
   type ScenarioId,
   type SlotName,
@@ -287,6 +290,107 @@ function fail<T>(code: OpErrorCode, message: string, detail?: unknown): Planned<
     : { ok: false, code, message, detail };
 }
 
+// ═══════════════════════════ capabilities (RBAC) ═══════════════════════════
+//
+// THE STORE IS THE AUTHORITY ON WHAT AN ACTOR MAY DO, not the React layer.
+//
+// A capability check that lives only in a component is a suggestion: anything holding a
+// store handle — another surface, a script, a future server route, a bug — reaches every
+// mutating command with nobody's role consulted. So the table lives HERE, once, and the UI
+// imports it to decide what to render. `src/lib/workspace/provider.tsx` re-exports these for
+// its `can()` helper; there must not be a second copy of the mapping anywhere.
+//
+// Enforcement is the FIRST thing every mutating planner does — before the idempotency
+// lookup, so a forbidden call cannot spend (and thereby poison) a key — and a rejection
+// carries no writes at all, so a refused command leaves no domain row and no audit trail.
+
+export const ALL_CAPABILITIES: readonly Capability[] = [
+  'workspace.read',
+  'chat.send',
+  'patch.draft',
+  'fact.attest',
+  'patch.approve',
+  'eval.run',
+  'deployment.preview',
+  'deployment.stage',
+  'deployment.promote',
+  'deployment.rollback',
+  'settings.manage',
+];
+
+/**
+ * Who may do what. The agency operates the workspace, so shipping lives with the agency; the
+ * merchant owns the ANSWERS (fact attestation) and the sign-off. An analyst can investigate
+ * and propose but cannot attest a policy fact — they are not the authority for it — and a
+ * client viewer can read.
+ */
+export const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
+  agency_owner: ALL_CAPABILITIES,
+  agency_admin: ALL_CAPABILITIES,
+  analyst: ['workspace.read', 'chat.send', 'patch.draft', 'eval.run', 'deployment.preview'],
+  client_admin: [
+    'workspace.read',
+    'chat.send',
+    'patch.draft',
+    'fact.attest',
+    'patch.approve',
+    'eval.run',
+    'deployment.preview',
+  ],
+  client_viewer: ['workspace.read'],
+};
+
+export function roleCan(role: Role, capability: Capability): boolean {
+  return ROLE_CAPABILITIES[role].includes(capability);
+}
+
+/**
+ * The capability each MUTATING command requires. Read commands are ungated: every role that
+ * can open a workspace holds 'workspace.read', and a store handle exists only because the
+ * caller already got past workspace selection.
+ */
+export const COMMAND_CAPABILITIES = {
+  startConversation: 'chat.send',
+  recordChatTurn: 'chat.send',
+  createPatch: 'patch.draft',
+  updatePatch: 'patch.draft',
+  saveAnalysis: 'patch.draft',
+  setClusterStatus: 'patch.draft',
+  // Compiling a candidate is the mechanical tail of drafting a patch, not a deployment act:
+  // an inserted version changes nothing a shopper can see until a deployment command moves
+  // the pointer at it.
+  insertVersion: 'patch.draft',
+  insertFactRevision: 'fact.attest',
+  insertSource: 'fact.attest',
+  upsertPolicyTask: 'fact.attest',
+  revokeFact: 'fact.attest',
+  putApproval: 'patch.approve',
+  insertEvalRun: 'eval.run',
+  publishSuiteVersion: 'eval.run',
+  previewCandidate: 'deployment.preview',
+  stageCandidate: 'deployment.stage',
+  promoteCandidate: 'deployment.promote',
+  rollbackTo: 'deployment.rollback',
+} satisfies Record<string, Capability>;
+
+export type GatedCommand = keyof typeof COMMAND_CAPABILITIES;
+
+/**
+ * Returns a rejection when the acting role lacks the command's capability, or null when it
+ * is allowed. Deliberately shaped as "a Planned or nothing" so a planner's first line reads
+ * `const denied = forbidden(...); if (denied) return denied;` — there is no way to forget the
+ * `return`, and no way for a denial to carry writes.
+ */
+export function forbidden<T>(ctx: PlanContext, command: GatedCommand): Planned<T> | null {
+  const capability: Capability = COMMAND_CAPABILITIES[command];
+  const actor = ctx.context.actor;
+  if (roleCan(actor.role, capability)) return null;
+  return fail<T>(
+    'forbidden',
+    `actor ${actor.id} (${actor.displayName}) has role '${actor.role}', which does not hold the '${capability}' capability required by ${command}`
+  );
+}
+
 /** Tables each command READS. Writes may target any table. */
 export const READS = {
   insertFactRevision: ['facts'],
@@ -300,8 +404,12 @@ export const READS = {
     'versions',
     'deployments',
     'patches',
+    // The promoted patch's cluster is closed in the SAME write set as the swap.
+    'clusters',
     'approvals',
     'evalRuns',
+    // The suite, so preflight can require the run to have used its CURRENT version.
+    'suites',
     'facts',
     'overlays',
     'idempotency',
@@ -324,7 +432,9 @@ export const READS = {
   updatePatch: ['patches'],
   putApproval: ['approvals', 'patches'],
   publishSuiteVersion: ['suites', 'suiteVersions'],
-  insertEvalRun: ['evalRuns', 'suiteVersions'],
+  // versions + overlays: the run is RE-EXECUTED here, against the same immutable manifests
+  // and the same pinned overlay the caller claims to have used.
+  insertEvalRun: ['evalRuns', 'suiteVersions', 'versions', 'overlays'],
 } satisfies Record<string, TableName[]>;
 
 // ═══════════════════════════ ordering ═══════════════════════════
@@ -375,6 +485,17 @@ export function clusterSize(c: GapCluster): number {
 /** Behaviour-affecting fields ONLY. Titles and evidence do not change what the bot does. */
 export function computeBehaviorHash(p: Pick<Patch, 'proposedArticle' | 'factInputs'>): ContentHash {
   return canonicalHash({ proposedArticle: p.proposedArticle, factInputs: p.factInputs });
+}
+
+/**
+ * `EvalSuiteVersion.contentHash` SCOPE (normative): exactly the scenario snapshots, nothing
+ * else. Not the revision, not the id — so the same scenarios hash identically wherever they
+ * appear and "did this run execute THIS content?" is answerable by comparison alone.
+ * `planPublishSuiteVersion` refuses any version whose hash does not match this scope, which
+ * is what makes an EvalRun's pinned `suiteContentHash` mean something.
+ */
+export function canonicalSuiteContentHash(scenarios: EvalSuiteVersion['scenarios']): ContentHash {
+  return canonicalHash(scenarios);
 }
 
 export function isGapReasonCode(code: ReasonCode): code is GapReasonCode {
@@ -636,6 +757,8 @@ export function planInsertFactRevision(
   fact: PolicyFact,
   ctx: PlanContext
 ): Planned<PolicyFact> {
+  const denied = forbidden<PolicyFact>(ctx, 'insertFactRevision');
+  if (denied) return denied;
   if (fact.workspaceId !== ctx.context.workspaceId) {
     return fail('invalid', 'fact belongs to a different workspace');
   }
@@ -680,6 +803,8 @@ export function planInsertSource(
   source: ProvenanceSource,
   ctx: PlanContext
 ): Planned<ProvenanceSource> {
+  const denied = forbidden<ProvenanceSource>(ctx, 'insertSource');
+  if (denied) return denied;
   if (t.sources.some((s) => s.id === source.id)) {
     return fail('immutable', `source ${source.id} already exists`);
   }
@@ -707,6 +832,8 @@ export function planUpsertPolicyTask(
   task: PolicyTask,
   ctx: PlanContext
 ): Planned<PolicyTask> {
+  const denied = forbidden<PolicyTask>(ctx, 'upsertPolicyTask');
+  if (denied) return denied;
   const before = t.policyTasks.find((x) => x.id === task.id) ?? null;
   return {
     ok: true,
@@ -732,6 +859,8 @@ export function planInsertVersion(
   version: BrainVersion,
   ctx: PlanContext
 ): Planned<BrainVersion> {
+  const denied = forbidden<BrainVersion>(ctx, 'insertVersion');
+  if (denied) return denied;
   if (t.versions.some((v) => v.id === version.id)) {
     return fail('immutable', `version ${version.id} already exists and is insert-only`);
   }
@@ -768,6 +897,8 @@ export function planStartConversation(
   conversation: Conversation,
   ctx: PlanContext
 ): Planned<Conversation> {
+  const denied = forbidden<Conversation>(ctx, 'startConversation');
+  if (denied) return denied;
   if (t.conversations.some((c) => c.id === conversation.id)) {
     return fail('immutable', `conversation ${conversation.id} already exists`);
   }
@@ -790,83 +921,196 @@ export function planStartConversation(
   };
 }
 
+/** Result identity inside a run: one row per (variant, scenario). */
+function resultKey(variant: EvalResult['variant'], scenario: ScenarioId): string {
+  return `${variant} ${scenario}`;
+}
+
 /**
- * An EvalRun is the evidence a promotion rests on, so a caller-supplied summary is a CLAIM,
- * not a fact. A regression must be DERIVABLE from the stored per-scenario results — otherwise
- * anyone able to insert a run can assert `regressedScenarioIds: []`, fabricate a matching
- * approval, and promote anything.
+ * An EvalRun is the evidence a promotion rests on, so EVERYTHING a caller supplies about it
+ * is a CLAIM — including the per-scenario `passed` flags the summary is derived from.
  *
- * The partition arithmetic and the hash scope are imported from '@/core/evals' rather than
- * re-derived here, so the store and the evaluator cannot drift into disagreeing about what
- * a passing run is.
+ * Recomputing the summary from those flags proves only internal consistency, and internal
+ * consistency is free to fabricate: invent `passed: true` for every scenario, derive a
+ * matching partition and summaryHash, obtain an approval that signs it, and promote. So the
+ * store does not verify the arithmetic — it RE-EXECUTES the run.
+ *
+ * `runEval` is the same function the eval surface calls: pure, synchronous and deterministic
+ * over (immutable manifest snapshot, pinned overlay, frozen suite). Running it here therefore
+ * costs a transaction nothing it may not spend, and it turns "these are the results" from
+ * something the store is told into something the store observed. The RECOMPUTED run is what
+ * gets stored; the caller's copy is only ever compared against it.
+ *
+ * (Direction of dependency: core/evals does not import the store, so this is acyclic. Do NOT
+ * reach for core/patches here — that direction is a cycle.)
  */
 export function planInsertEvalRun(t: Tables, run: EvalRun, ctx: PlanContext): Planned<EvalRun> {
+  const denied = forbidden<EvalRun>(ctx, 'insertEvalRun');
+  if (denied) return denied;
+
   if (t.evalRuns.some((r) => r.id === run.id)) {
     return fail('immutable', `eval run ${run.id} already exists and is insert-only`);
   }
+  if (run.workspaceId !== ctx.context.workspaceId || run.botId !== ctx.context.botId) {
+    return fail(
+      'invalid',
+      `eval run ${run.id} belongs to workspace ${run.workspaceId} / bot ${run.botId}, not ${ctx.context.workspaceId} / ${ctx.context.botId}`
+    );
+  }
 
-  // computeSummaryHash binds the CURRENT engine, so a run claiming another engine would
-  // carry a hash that does not describe it.
+  // The summary hash binds the CURRENT engine, so a run claiming another engine would
+  // carry a hash that does not describe it — and could not be reproduced here anyway.
   if (canonicalHash(run.engine) !== canonicalHash(ENGINE)) {
     return fail('invalid', `eval run ${run.id} was produced by a different engine version`);
   }
 
-  // Prefer the published suite's scenario list: a run that simply omits a scenario must not
-  // be able to hide it. `summarizeResults` scores a missing result as a failure.
+  // The suite is the published, frozen one — not a scenario list the run brought with it.
+  // A run that simply omits a scenario cannot hide it, because the suite decides what runs.
   const suiteVersion = t.suiteVersions.find((v) => v.id === run.suiteVersionId) ?? null;
-  if (suiteVersion && suiteVersion.contentHash !== run.suiteContentHash) {
+  if (!suiteVersion) {
+    return fail(
+      'invalid',
+      `eval run ${run.id} names suite version ${run.suiteVersionId}, which has not been published in this workspace — an unpublished suite cannot be re-executed, so the run cannot be verified`
+    );
+  }
+  if (suiteVersion.contentHash !== run.suiteContentHash) {
     return fail(
       'invalid',
       `eval run ${run.id} claims suite content hash ${run.suiteContentHash}, but suite version ${run.suiteVersionId} is ${suiteVersion.contentHash}`
     );
   }
-  const scenarioIds: ScenarioId[] = suiteVersion
-    ? suiteVersion.scenarios.map((s) => s.id)
-    : [...new Set(run.results.filter((r) => r.variant === 'base').map((r) => r.scenarioId))];
 
-  const passMap = (variant: 'base' | 'candidate') =>
-    new Map(run.results.filter((r) => r.variant === variant).map((r) => [r.scenarioId, r.passed]));
+  const overlay = t.overlays[0];
+  if (!overlay) return fail('not_found', 'revocation overlay missing');
 
-  const derived = summarizeResults(
-    scenarioIds,
-    passMap('base'),
-    run.candidate === null ? null : passMap('candidate')
+  // Both variants must be reproducible RIGHT NOW: the versions are immutable, but the
+  // overlay is live, so a run pinned to a superseded generation is a run this transaction
+  // cannot reproduce — and an unreproducible run is not evidence.
+  const variant = (
+    label: 'base' | 'candidate',
+    ref: RuntimeSnapshotRef
+  ): { version: BrainVersion } | { error: string } => {
+    const version = t.versions.find((v) => v.id === ref.versionId) ?? null;
+    if (!version) return { error: `its ${label} version ${ref.versionId} is not in this store` };
+    if (version.manifestHash !== ref.manifestHash) {
+      return {
+        error: `its ${label} snapshot pins manifest hash ${ref.manifestHash}, but version ${ref.versionId} is ${version.manifestHash}`,
+      };
+    }
+    if (ref.overlayGeneration !== overlay.generation) {
+      return {
+        error: `its ${label} snapshot pins overlay generation ${ref.overlayGeneration}, but the live overlay is at generation ${overlay.generation}, so the run cannot be reproduced`,
+      };
+    }
+    return { version };
+  };
+
+  const base = variant('base', run.base);
+  if ('error' in base) return fail('invalid', `eval run ${run.id} cannot be verified: ${base.error}`);
+  let candidateVersion: BrainVersion | null = null;
+  if (run.candidate !== null) {
+    const cand = variant('candidate', run.candidate);
+    if ('error' in cand) {
+      return fail('invalid', `eval run ${run.id} cannot be verified: ${cand.error}`);
+    }
+    candidateVersion = cand.version;
+  }
+
+  // ── the actual re-execution ──
+  let recomputed: EvalRun;
+  try {
+    recomputed = runEval({
+      id: run.id,
+      workspaceId: ctx.context.workspaceId,
+      botId: ctx.context.botId,
+      base: {
+        versionId: base.version.id,
+        manifest: base.version.manifest,
+        manifestHash: base.version.manifestHash,
+        overlay,
+      },
+      candidate: candidateVersion
+        ? {
+            versionId: candidateVersion.id,
+            manifest: candidateVersion.manifest,
+            manifestHash: candidateVersion.manifestHash,
+            overlay,
+          }
+        : null,
+      suiteVersion,
+      patchId: run.patchId,
+      patchRevision: run.patchRevision,
+      createdAt: run.createdAt,
+    });
+  } catch (error) {
+    // A manifest the runtime refuses is a compile defect of the version, not a verdict.
+    if (error instanceof RuntimeManifestError) {
+      return fail('invalid', `eval run ${run.id} cannot be executed: ${error.message}`);
+    }
+    throw error;
+  }
+
+  // Per-scenario first, so the message names the scenario a reader has to go look at.
+  const claimed = new Map(
+    run.results.map((r) => [resultKey(r.variant, r.scenarioId), r] as const)
   );
-  if (canonicalHash(derived) !== canonicalHash(run.summary)) {
-    return fail('invalid', `eval run ${run.id} summary does not follow from its own results`, {
-      derived,
+  for (const expected of recomputed.results) {
+    const key = resultKey(expected.variant, expected.scenarioId);
+    const supplied = claimed.get(key);
+    if (!supplied) {
+      return fail(
+        'invalid',
+        `eval run ${run.id} has no ${expected.variant} result for scenario ${expected.scenarioId}, which the suite contains and which the store re-executed`
+      );
+    }
+    if (supplied.passed !== expected.passed) {
+      return fail(
+        'invalid',
+        `eval run ${run.id} claims scenario ${expected.scenarioId} (${expected.variant}) ${
+          supplied.passed ? 'passed' : 'failed'
+        }, but re-executing the frozen suite against the pinned snapshot says it ${
+          expected.passed ? 'passes' : 'fails'
+        }`
+      );
+    }
+    claimed.delete(key);
+  }
+  const extra = [...claimed.values()][0];
+  if (extra) {
+    return fail(
+      'invalid',
+      `eval run ${run.id} carries a ${extra.variant} result for scenario ${extra.scenarioId}, which suite version ${suiteVersion.id} does not contain`
+    );
+  }
+
+  if (canonicalHash(run.summary) !== canonicalHash(recomputed.summary)) {
+    return fail('invalid', `eval run ${run.id} summary is not what re-executing the suite produced`, {
+      recomputed: recomputed.summary,
       claimed: run.summary,
     });
   }
-
-  const expectedHash = computeSummaryHash({
-    base: run.base,
-    candidate: run.candidate,
-    suiteVersionId: run.suiteVersionId,
-    suiteContentHash: run.suiteContentHash,
-    summary: run.summary,
-    results: run.results,
-  });
-  if (expectedHash !== run.summaryHash) {
+  if (run.summaryHash !== recomputed.summaryHash) {
     return fail(
       'invalid',
-      `eval run ${run.id} summaryHash is ${run.summaryHash} but its content hashes to ${expectedHash}`
+      `eval run ${run.id} summaryHash is ${run.summaryHash} but the re-executed run hashes to ${recomputed.summaryHash}`
     );
   }
 
   return {
     ok: true,
-    value: run,
+    value: recomputed,
     writes: [
-      w('evalRuns', run),
+      // The RECOMPUTED run, never the supplied one: what is stored is what the store saw.
+      w('evalRuns', recomputed),
       w(
         'audit',
         auditEvent(ctx, {
           action: 'eval_run.insert',
           objectType: 'EvalRun',
-          objectId: run.id,
+          objectId: recomputed.id,
           before: null,
-          after: run,
+          after: recomputed,
+          meta: { suiteVersionId: suiteVersion.id, reExecuted: true },
         })
       ),
       w('usage', {
@@ -882,18 +1126,69 @@ export function planInsertEvalRun(t: Tables, run: EvalRun, ctx: PlanContext): Pl
   };
 }
 
+/**
+ * Publishing is what makes a suite THE gate, so a published suite version has to be three
+ * things at once, and none of them may be taken on trust:
+ *
+ *  • ITS OWN. `contentHash` must describe these exact scenarios. Otherwise "the frozen
+ *    suite" freezes nothing: a run pins the hash, the hash names a scenario set nobody can
+ *    check, and the audit trail points at content that was never executed.
+ *  • WORTH RUNNING. `validateSuite` rejects the empty suite and the vacuous scenario — a
+ *    scenario that asserts nothing PASSES, so a suite of them is a green board that checked
+ *    nothing, which is worse than a red one because it is confident.
+ *  • THE NEXT ONE. Revisions are consecutive from 1, so the version history of the gate is a
+ *    chain rather than a set, and "which suite superseded which" is never a guess.
+ */
 export function planPublishSuiteVersion(
   t: Tables,
   version: EvalSuiteVersion,
   ctx: PlanContext
 ): Planned<EvalSuiteVersion> {
+  const denied = forbidden<EvalSuiteVersion>(ctx, 'publishSuiteVersion');
+  if (denied) return denied;
+
   if (t.suiteVersions.some((v) => v.id === version.id)) {
     return fail('immutable', `suite version ${version.id} already exists and is insert-only`);
   }
+  if (version.workspaceId !== ctx.context.workspaceId) {
+    return fail(
+      'invalid',
+      `suite version ${version.id} belongs to workspace ${version.workspaceId}, not ${ctx.context.workspaceId}`
+    );
+  }
+  const recomputed = canonicalSuiteContentHash(version.scenarios);
+  if (version.contentHash !== recomputed) {
+    return fail(
+      'invalid',
+      `suite version ${version.id} contentHash is ${version.contentHash} but its scenarios hash to ${recomputed}`
+    );
+  }
+  const problems = validateSuite(version);
+  if (problems.length > 0) {
+    const first = problems[0];
+    return fail(
+      'invalid',
+      `suite version ${version.id} is not worth running: ${first.code} — ${first.message}`,
+      problems
+    );
+  }
+
   // CONTRACT GAP: WorkspaceStore has no createSuite command, so the first published version
   // of a suite brings the EvalSuite row into existence. `name` is not derivable from an
   // EvalSuiteVersion, so it defaults to the suite id until a real create command exists.
   const suite = t.suites.find((s) => s.id === version.suiteId) ?? null;
+  const current = suite
+    ? t.suiteVersions.find((v) => v.id === suite.currentVersionId) ?? null
+    : null;
+  const expectedRevision = current ? current.revision + 1 : 1;
+  if (version.revision !== expectedRevision) {
+    return fail(
+      'invalid',
+      current
+        ? `suite version ${version.id} claims revision ${version.revision}, but suite ${version.suiteId} is at revision ${current.revision}, so the next one is ${expectedRevision}`
+        : `suite version ${version.id} claims revision ${version.revision}, but it is the first version of suite ${version.suiteId}, which must be revision 1`
+    );
+  }
   const nextSuite: EvalSuite = suite
     ? { ...suite, currentVersionId: version.id as SuiteVersionId }
     : {
@@ -928,6 +1223,8 @@ export function planPutApproval(
   incoming: PatchApproval,
   ctx: PlanContext
 ): Planned<PatchApproval> {
+  const denied = forbidden<PatchApproval>(ctx, 'putApproval');
+  if (denied) return denied;
   if (!t.patches.some((p) => p.id === incoming.patchId)) {
     return fail('not_found', `patch ${incoming.patchId} not found`);
   }
@@ -971,6 +1268,8 @@ export function planPutApproval(
 // ═══════════════════════════ patches ═══════════════════════════
 
 export function planCreatePatch(t: Tables, patch: Patch, ctx: PlanContext): Planned<Patch> {
+  const denied = forbidden<Patch>(ctx, 'createPatch');
+  if (denied) return denied;
   if (t.patches.some((p) => p.id === patch.id)) {
     return fail('immutable', `patch ${patch.id} already exists`);
   }
@@ -1005,6 +1304,8 @@ export function planUpdatePatch(
   input: { patchId: PatchId; expectedRevision: number; mutate: (current: Patch) => Patch },
   ctx: PlanContext
 ): Planned<Patch> {
+  const denied = forbidden<Patch>(ctx, 'updatePatch');
+  if (denied) return denied;
   const current = t.patches.find((p) => p.id === input.patchId);
   if (!current) return fail('not_found', `patch ${input.patchId} not found`);
   if (current.revision !== input.expectedRevision) {
@@ -1056,6 +1357,8 @@ export function planSaveAnalysis(
   clusters: readonly GapCluster[],
   ctx: PlanContext
 ): Planned<AnalysisRun> {
+  const denied = forbidden<AnalysisRun>(ctx, 'saveAnalysis');
+  if (denied) return denied;
   if (t.analysisRuns.some((r) => r.id === run.id)) {
     return fail('immutable', `analysis run ${run.id} already exists and is insert-only`);
   }
@@ -1103,6 +1406,8 @@ export function planSetClusterStatus(
   status: GapCluster['status'],
   ctx: PlanContext
 ): Planned<GapCluster> {
+  const denied = forbidden<GapCluster>(ctx, 'setClusterStatus');
+  if (denied) return denied;
   const current = t.clusters.find((c) => c.id === id);
   if (!current) return fail('not_found', `cluster ${id} not found`);
   const next: GapCluster = { ...current, status };
@@ -1178,6 +1483,8 @@ export function planRecordChatTurn(
   input: RecordChatTurnInput,
   ctx: PlanContext
 ): Planned<RecordChatTurnResult> {
+  const denied = forbidden<RecordChatTurnResult>(ctx, 'recordChatTurn');
+  if (denied) return denied;
   const COMMAND = 'recordChatTurn';
   // Request identity is the AUTHORITATIVE input only. The optional frame/snapshot/stateAfter
   // are an optimistic-UI claim to be verified, not part of what makes this turn this turn.
@@ -1400,6 +1707,8 @@ export function planRevokeFact(
   input: { factId: FactId; expectedOverlayGeneration: number; idempotencyKey: IdempotencyKey },
   ctx: PlanContext
 ): Planned<RevocationOverlay> {
+  const denied = forbidden<RevocationOverlay>(ctx, 'revokeFact');
+  if (denied) return denied;
   const COMMAND = 'revokeFact';
   const request = {
     factId: input.factId,
@@ -1529,6 +1838,11 @@ function planPosture(
   command: 'preview' | 'stage',
   posture: (candidate: BrainVersion) => Deployment['posture']
 ): Planned<Deployment> {
+  const denied = forbidden<Deployment>(
+    ctx,
+    command === 'preview' ? 'previewCandidate' : 'stageCandidate'
+  );
+  if (denied) return denied;
   // The posture builder is a closure and cannot be hashed; canaryBps is the only extra
   // payload a staging command carries, so it is hashed explicitly.
   const request = {
@@ -1628,6 +1942,16 @@ export interface PromoteInput extends DeploymentCommandInput {
 export interface PromoteResult {
   deployment: Deployment;
   preflight: PreflightReport;
+  /**
+   * Written in the SAME transaction as the swap. Promotion used to be three calls — promote,
+   * then `updatePatch`, then `setClusterStatus` — whose results the caller dropped on the
+   * floor, so a conflict on either follow-up left the deployed version, the patch and the
+   * cluster disagreeing while the action reported success. They are one command now, and
+   * these are the rows it produced so a surface can render them without re-reading.
+   */
+  patch: Patch;
+  /** null when the patch's cluster is not in this store (a patch may outlive its analysis). */
+  cluster: GapCluster | null;
 }
 
 /**
@@ -1649,6 +1973,13 @@ export function runPromotionPreflight(args: {
   approvals: readonly PatchApproval[];
   facts: readonly PolicyFact[];
   overlay: RevocationOverlay;
+  /**
+   * The workspace's suites, so `eval_run_used_current_suite` can be decided. OPTIONAL only
+   * because the advisory mirror in core/patches/preflight.ts has not been given them yet —
+   * omitting them FAILS the check rather than skipping it, because "we could not tell
+   * whether the gate was current" is not a reason to promote.
+   */
+  suites?: readonly EvalSuite[];
   ctx: PlanContext;
 }): { report: PreflightReport; code: OpErrorCode | null } {
   const checks: PreflightCheck[] = [];
@@ -1884,6 +2215,39 @@ export function runPromotionPreflight(args: {
     skip('embedded_products_intact', 'precondition_failed');
   }
 
+  // 15. the evidence was produced by the CURRENT gate. A suite version is superseded when a
+  //     scenario is added or tightened — usually because something got through — so a run
+  //     against the old one is a pass on a test the team has already replaced. It says
+  //     nothing about the standard being applied today, and promotion may not rest on it.
+  if (evalRun) {
+    const suites = args.suites;
+    if (!suites) {
+      push(
+        check(
+          'eval_run_used_current_suite',
+          false,
+          'the suite table was not supplied, so it cannot be shown that the eval run used the current suite version'
+        ),
+        'precondition_failed'
+      );
+    } else {
+      const suite = suites.find((s) => s.currentVersionId === evalRun.suiteVersionId) ?? null;
+      const current = suites.map((s) => `${s.id}→${s.currentVersionId}`).join(', ');
+      push(
+        check(
+          'eval_run_used_current_suite',
+          suite !== null,
+          suite !== null
+            ? `eval run used suite version ${evalRun.suiteVersionId}, which is current for suite ${suite.id}`
+            : `eval run used suite version ${evalRun.suiteVersionId}, which is not the current version of any suite (current: ${current || 'no suite published'})`
+        ),
+        'precondition_failed'
+      );
+    }
+  } else {
+    skip('eval_run_used_current_suite', 'precondition_failed');
+  }
+
   const firstFailure = codes.find((c) => c !== null) ?? null;
   return { report: { ok: firstFailure === null, checks }, code: firstFailure };
 }
@@ -1893,6 +2257,9 @@ export function planPromoteCandidate(
   input: PromoteInput,
   ctx: PlanContext
 ): Planned<PromoteResult> {
+  const denied = forbidden<PromoteResult>(ctx, 'promoteCandidate');
+  if (denied) return denied;
+
   const request = {
     candidateVersionId: input.candidateVersionId,
     expectedGeneration: input.expectedGeneration,
@@ -1924,13 +2291,17 @@ export function planPromoteCandidate(
     approvals: t.approvals,
     facts: t.facts,
     overlay,
+    suites: t.suites,
     ctx,
   });
 
-  // A failed preflight changes NOTHING — no deployment write, no transition, no audit.
+  // A failed preflight changes NOTHING — no deployment write, no transition, no audit, and
+  // no patch or cluster status either: all four rows move together or none of them do.
   if (!report.ok || code !== null) {
     return no(code ?? 'precondition_failed', 'promotion preflight failed', report);
   }
+  // Unreachable: `patch_exists` is a preflight check. Stated so the compiler can see it too.
+  if (!patch) return no('not_found', `patch ${input.patchId} not found`);
 
   const at = ctx.now();
   const next: Deployment = {
@@ -1950,10 +2321,42 @@ export function planPromoteCandidate(
     idempotencyKey: input.idempotencyKey,
     at,
   });
-  const value: PromoteResult = { deployment: next, preflight: report };
-  return commit(ctx, COMMAND, input.idempotencyKey, requestHash, value, [
+
+  /*
+   * ★ THE PATCH AND ITS CLUSTER MOVE HERE, IN THIS WRITE SET.
+   *
+   * NOTE THE ABSENT REVISION BUMP. `planUpdatePatch` bumps `Patch.revision` on every edit,
+   * and that is exactly right for an edit — it invalidates approvals and eval runs, which
+   * both sign a specific revision. But this is not an edit: it is the RECORD of the
+   * promotion those very signatures authorised. Bumping the revision here would invalidate
+   * the approval that just permitted the swap, leaving the patch un-promotable a moment
+   * after it was promoted (see the long note in src/lib/workspace/provider.tsx). So the
+   * status transition is written directly, with `behaviorHash` and `revision` carried over
+   * verbatim: nothing behaviour-affecting changes, so nothing signed becomes stale.
+   */
+  const promotedPatch: Patch = {
+    ...patch,
+    status: 'promoted',
+    // The run that authorised the swap, recorded on the row the contract reserves for it.
+    approvedEvalRunId: input.evalRunId,
+  };
+  const cluster = t.clusters.find((c) => c.id === patch.clusterId) ?? null;
+  const patchedCluster: GapCluster | null =
+    cluster && cluster.status !== 'patched' ? { ...cluster, status: 'patched' } : cluster;
+
+  const value: PromoteResult = {
+    deployment: next,
+    preflight: report,
+    patch: promotedPatch,
+    cluster: patchedCluster,
+  };
+  const writes: Write[] = [
     w('deployments', next),
     w('transitions', transition),
+    w('patches', promotedPatch),
+  ];
+  if (patchedCluster) writes.push(w('clusters', patchedCluster));
+  writes.push(
     w(
       'audit',
       auditEvent(ctx, {
@@ -1967,9 +2370,16 @@ export function planPromoteCandidate(
           patchId: input.patchId,
           evalRunId: input.evalRunId,
           candidateVersionId: input.candidateVersionId,
+          // One command, one audit event — so it records everything the command moved.
+          patchStatus: promotedPatch.status,
+          clusterId: patchedCluster?.id ?? null,
+          clusterStatus: patchedCluster?.status ?? null,
         },
       })
-    ),
+    )
+  );
+  return commit(ctx, COMMAND, input.idempotencyKey, requestHash, value, [
+    ...writes,
     w('usage', {
       id: ctx.nextId('use'),
       workspaceId: ctx.context.workspaceId,
@@ -1996,6 +2406,8 @@ export function planRollbackTo(
   },
   ctx: PlanContext
 ): Planned<Deployment> {
+  const denied = forbidden<Deployment>(ctx, 'rollbackTo');
+  if (denied) return denied;
   const request = {
     targetVersionId: input.targetVersionId,
     expectedGeneration: input.expectedGeneration,
@@ -2108,16 +2520,25 @@ export function seedWrites(seed: StoreSeed, actor: Actor): Write[] {
 // ═══════════════════════════ the store interface ═══════════════════════════
 
 /**
- * What both adapters actually implement: the frozen `DemoWorkspaceStore` port, with
- * `recordChatTurn` widened so `frame`, `snapshot` and `stateAfter` are OPTIONAL.
+ * What both adapters actually implement: the frozen `DemoWorkspaceStore` port, with two
+ * ADDITIVE widenings —
  *
- * This is purely ADDITIVE — every caller written against the frozen port still compiles and
- * still works, it just no longer has to supply a decision the store is going to recompute
- * anyway. The assertion below is what keeps that promise honest: if this interface ever
- * stops satisfying the frozen port, the build breaks here rather than at a call site.
+ *  • `recordChatTurn` takes `frame`, `snapshot` and `stateAfter` as OPTIONAL, because the
+ *    store recomputes the decision anyway;
+ *  • `promoteCandidate` returns the promoted patch and its cluster alongside the deployment,
+ *    because it now writes all three in one transaction and a caller should not have to
+ *    re-read rows the command already produced.
+ *
+ * Every caller written against the frozen port still compiles and still works. The assertion
+ * below keeps that promise honest: if this interface ever stops satisfying the frozen port,
+ * the build breaks here rather than at a call site.
  */
-export interface ShopPatchStore extends Omit<DemoWorkspaceStore, 'recordChatTurn'> {
+export interface ShopPatchStore
+  extends Omit<DemoWorkspaceStore, 'recordChatTurn' | 'promoteCandidate'> {
   recordChatTurn(input: RecordChatTurnInput): Promise<OpResult<RecordChatTurnResult>>;
+  promoteCandidate(
+    cmd: DeploymentCommandInput & { patchId: PatchId; evalRunId: EvalRun['id'] }
+  ): Promise<OpResult<PromoteResult>>;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars

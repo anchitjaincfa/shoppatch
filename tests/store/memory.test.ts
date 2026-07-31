@@ -1,10 +1,11 @@
+import type { Actor } from '@/core/types';
 import { MemoryWorkspaceStore } from '@/store/memory';
 import { runConformanceSuite } from './conformance';
-import { CONTEXT, makeSeed, testClock } from './fixtures';
+import { ACTOR, CONTEXT, makeSeed, testClock } from './fixtures';
 
-runConformanceSuite('MemoryWorkspaceStore', async () => {
+runConformanceSuite('MemoryWorkspaceStore', async (actor: Actor = ACTOR) => {
   return new MemoryWorkspaceStore({
-    context: CONTEXT,
+    context: { ...CONTEXT, actor },
     seed: makeSeed(),
     clock: testClock(),
   });

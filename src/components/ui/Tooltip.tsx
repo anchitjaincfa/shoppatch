@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '@/lib/cn';
-import { useMounted } from './overlay';
+import { TOOLTIP_TRIGGER_ATTR, useMounted } from './overlay';
 
 export type TooltipSide = 'top' | 'bottom' | 'left' | 'right';
 
@@ -128,6 +128,9 @@ export function Tooltip({
     <>
       <span
         ref={triggerRef}
+        // Tells an opening dialog/drawer not to hand this its initial focus: the
+        // tooltip would open immediately, over the panel it was meant to reveal.
+        {...{ [TOOLTIP_TRIGGER_ATTR]: '' }}
         className="inline-flex max-w-full"
         onPointerEnter={(e) => {
           if (e.pointerType !== 'touch') show();

@@ -18,6 +18,17 @@
  * idempotency keys are `bootstrap:{externalId}:{turnIndex}`, and every insert tolerates the
  * store's `immutable` result. A second run writes nothing and returns the same counts.
  *
+ * ── FAILURE ──────────────────────────────────────────────────────────────────────────────
+ *
+ * `immutable` means "already there" and is the ONLY non-ok result this module accepts. Every
+ * other one is recorded as a `BootstrapFailure` and, by default, THROWN — because every one
+ * of them means a row the workspace is supposed to contain is missing, and a workspace whose
+ * fact ledger is short three revisions renders exactly like a healthy one while quietly
+ * answering differently. These results used to be discarded (`note((await ...).ok)` reads the
+ * flag only to decide whether anything was written), so a store that rejected half the seed
+ * still returned a confident report of 55 conversations. Pass `strict: false` to get the
+ * failures back instead of an exception — for a caller that wants to render them.
+ *
  * ── TIME ─────────────────────────────────────────────────────────────────────────────────
  *
  * The corpus is spread across the last thirty days and the trend charts do arithmetic over
@@ -37,6 +48,8 @@ import type {
   DemoWorkspaceStore,
   GapEvent,
   Iso8601,
+  OpErrorCode,
+  OpResult,
   RuntimeSnapshotRef,
 } from '@/core/types';
 import { chronological, emptyState, replayScript } from './replay';
@@ -58,6 +71,24 @@ export interface BootstrapOptions {
    */
   analyze?: AnalysisStep | null;
   seed?: Seed;
+  /**
+   * Default true: any failed write throws. Set false to have them returned on
+   * `BootstrapResult.failures` instead — the report is identical either way.
+   */
+  strict?: boolean;
+}
+
+/** One write that did not happen, named precisely enough to act on. */
+export interface BootstrapFailure {
+  step: 'source' | 'fact' | 'version' | 'suite' | 'conversation' | 'turn' | 'analysis';
+  /** The row: a source id, `key@revision`, a version id, a script's externalId. */
+  target: string;
+  code: OpErrorCode;
+  message: string;
+}
+
+export function formatBootstrapFailures(failures: readonly BootstrapFailure[]): string {
+  return failures.map((f) => `  ${f.step} ${f.target}: ${f.code} — ${f.message}`).join('\n');
 }
 
 export type AnalysisStep = (store: DemoWorkspaceStore) => Promise<AnalysisRun | null>;
@@ -70,6 +101,8 @@ export interface BootstrapResult {
   analysisRun: AnalysisRun | null;
   /** True when everything was already present and this run wrote nothing. */
   replayed: boolean;
+  /** Every write that failed. Empty unless `strict: false` — otherwise this threw. */
+  failures: BootstrapFailure[];
 }
 
 /** Deterministic conversation id for a script. Derived, never generated. */
@@ -100,30 +133,53 @@ export async function bootstrapWorkspace(
   }
 
   let wroteSomething = false;
-  const note = (ok: boolean) => {
-    if (ok) wroteSomething = true;
+  const failures: BootstrapFailure[] = [];
+
+  /**
+   * The one place a write result is interpreted. `immutable` is the store saying the row is
+   * already there, which is what makes a second bootstrap a no-op; anything else is a row
+   * that does not exist and a report that would otherwise claim it does.
+   */
+  const record = <T,>(step: BootstrapFailure['step'], target: string, result: OpResult<T>) => {
+    if (result.ok) {
+      wroteSomething = true;
+      return;
+    }
+    if (result.code === 'immutable') return;
+    failures.push({ step, target, code: result.code, message: result.message });
+  };
+
+  const stopIfBroken = (phase: string) => {
+    if (failures.length === 0 || options.strict === false) return;
+    throw new Error(
+      `bootstrap failed during ${phase} — ${failures.length} write(s) did not happen, so the ` +
+        `workspace is incomplete:\n${formatBootstrapFailures(failures)}`
+    );
   };
 
   // ── knowledge: sources, then the fact ledger, then the compiled version ──
   for (const source of seed.sources) {
-    note((await store.insertSource(source)).ok);
+    record('source', String(source.id), await store.insertSource(source));
   }
   // Insert-only and order-independent, but inserted in ledger order so the audit log reads
   // the way the merchant actually built the corpus.
   for (const fact of seed.facts) {
-    note((await store.insertFactRevision(fact)).ok);
+    record('fact', `${fact.key}@${fact.revision}`, await store.insertFactRevision(fact));
   }
 
   const versions = await store.listVersions();
   if (!versions.some((v) => v.id === seed.version.id)) {
-    note((await store.insertVersion(seed.version)).ok);
+    record('version', String(seed.version.id), await store.insertVersion(seed.version));
   }
 
   // ── the frozen eval suite ──
   const suiteVersions = await store.listSuiteVersions(seed.suite.id);
   if (!suiteVersions.some((v) => v.id === seed.suiteVersion.id)) {
-    note((await store.publishSuiteVersion(seed.suiteVersion)).ok);
+    record('suite', String(seed.suiteVersion.id), await store.publishSuiteVersion(seed.suiteVersion));
   }
+  // Nothing below is meaningful without the knowledge the replay runs against: a corpus
+  // replayed through a manifest whose facts are missing measures the seeding bug, not the bot.
+  stopIfBroken('the knowledge and suite phase');
 
   // ── the corpus, replayed ──
   const overlay = await store.getOverlay();
@@ -153,7 +209,7 @@ export async function bootstrapWorkspace(
       endedAt: isoAt(times[times.length - 1] ?? Date.parse(script.startedAt)),
     };
     options.onTurnTime?.(Date.parse(script.startedAt));
-    note((await store.startConversation(conversation)).ok);
+    record('conversation', script.externalId, await store.startConversation(conversation));
 
     // The replay is a pure function of (script, manifest, overlay) — see replay.ts — so the
     // frames recorded here are identical to the ones the calibration harness grades.
@@ -171,16 +227,24 @@ export async function bootstrapWorkspace(
         idempotencyKey: idempotencyKey(`bootstrap:${script.externalId}:${turn.index}`),
       });
       if (!result.ok) {
-        throw new Error(
-          `bootstrap failed recording ${script.externalId} turn ${turn.index}: ` +
-            `${result.code} ${result.message}`
-        );
+        // A refused turn is unrecoverable for this script — turn n+1's state is a function of
+        // turn n — and the corpus is the evidence base, so this stops the whole bootstrap.
+        failures.push({
+          step: 'turn',
+          target: `${script.externalId}#${turn.index}`,
+          code: result.code,
+          message: result.message,
+        });
+        if (options.strict !== false) stopIfBroken(`replaying ${script.externalId}`);
+        break;
       }
       if (!result.replayed) wroteSomething = true;
       turns += 1;
       if (result.value.gap) gaps.push(result.value.gap);
     }
   }
+
+  stopIfBroken('the conversation replay');
 
   const analyze = options.analyze === undefined ? defaultAnalysis : options.analyze;
   const analysisRun = analyze ? await analyze(store) : null;
@@ -192,6 +256,7 @@ export async function bootstrapWorkspace(
     gaps,
     analysisRun,
     replayed: !wroteSomething,
+    failures,
   };
 }
 

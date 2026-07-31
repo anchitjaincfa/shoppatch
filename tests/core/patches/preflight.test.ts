@@ -8,7 +8,15 @@
 
 import { describe, expect, it } from 'vitest';
 import { canonicalHash } from '@/core/hash';
-import { actorId, botId, deterministicIdFactory, factId, versionId, workspaceId } from '@/core/ids';
+import {
+  actorId,
+  botId,
+  deterministicIdFactory,
+  factId,
+  suiteVersionId,
+  versionId,
+  workspaceId,
+} from '@/core/ids';
 import {
   compileCandidate,
   draftPatchFromCluster,
@@ -22,6 +30,7 @@ import { makePlanContext, runPromotionPreflight } from '@/store/semantics';
 import type {
   ArticleTemplate,
   BrainVersion,
+  EvalSuite,
   Patch,
   PolicyFact,
   PreflightReport,
@@ -116,6 +125,17 @@ function happyWorld(): PreviewPreflightInput {
     overlay: EMPTY_OVERLAY,
     workspaceId: WS,
     botId: BOT,
+    // The suite the run was judged against must be the one in force now; a clean pass on a
+    // superseded suite is a pass on a standard the team has already replaced.
+    suites: [
+      {
+        id: run.suiteVersionId as unknown as EvalSuite['id'],
+        workspaceId: WS,
+        botId: BOT,
+        name: 'Sales readiness',
+        currentVersionId: run.suiteVersionId,
+      },
+    ],
   };
 }
 
@@ -137,6 +157,7 @@ function storeReport(world: PreviewPreflightInput): PreflightReport {
     approvals: world.approvals,
     facts: world.facts,
     overlay: world.overlay,
+    suites: world.suites,
     ctx,
   }).report;
 }
@@ -156,6 +177,7 @@ const CHECK_NAMES = [
   'no_regressed_scenarios',
   'required_facts_available',
   'embedded_products_intact',
+  'eval_run_used_current_suite',
 ];
 
 describe('previewPreflight — happy path', () => {
@@ -178,6 +200,23 @@ interface Case {
 }
 
 const CASES: Case[] = [
+  {
+    // A clean run against a suite the team has already replaced is a pass on a standard
+    // nobody is applying any more.
+    name: 'the eval run was judged against a superseded suite version',
+    failing: 'eval_run_used_current_suite',
+    break: (w) => ({
+      ...w,
+      suites: w.suites!.map((s) => ({ ...s, currentVersionId: suiteVersionId('sver_newer') })),
+    }),
+    detail: /not the current version of any suite/,
+  },
+  {
+    name: 'the suite table was not supplied at all',
+    failing: 'eval_run_used_current_suite',
+    break: (w) => ({ ...w, suites: undefined }),
+    detail: /cannot be shown/,
+  },
   {
     name: 'the deployment moved under us',
     failing: 'generation_matches',

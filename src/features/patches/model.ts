@@ -117,7 +117,10 @@ export type StatusTone = 'neutral' | 'accent' | 'ok' | 'danger' | 'warn' | 'outl
 
 export const PATCH_STATUS_TONE: Record<PatchStatus, StatusTone> = {
   draft: 'neutral',
-  awaiting_facts: 'warn',
+  // Neutral, not warn. A patch waiting on a fact nobody can confirm is in a state the
+  // product considers correct and is happy to leave it in; amber would ask the merchant
+  // to make it go away, and the only fast way to do that is to invent the answer.
+  awaiting_facts: 'neutral',
   ready_for_eval: 'accent',
   evaluated: 'accent',
   approved: 'ok',

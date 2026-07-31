@@ -125,7 +125,17 @@ export interface WorkspaceActions {
     value: FactValue;
     provenance: Provenance;
   }): Promise<OpResult<Patch>>;
-  /** The first-class UNKNOWN path: opens a policy task, bot keeps abstaining. */
+  /**
+   * The first-class UNKNOWN path: opens a policy task, bot keeps abstaining.
+   *
+   * Valid from EITHER state. If the input is still unknown this opens the task; if the
+   * merchant already provided a value, this WITHDRAWS it and opens the task in the same
+   * call — which is what the UI's "Withdraw — I don't know yet" control means, and what it
+   * could not previously do. Withdrawing also drops any candidate compiled from the
+   * retracted answer, because that candidate no longer describes an authorized behaviour.
+   * Re-invoking it for a key whose task is already open reuses that task rather than
+   * raising a duplicate. Returns the updated patch.
+   */
   markFactUnknown(input: { patchId: PatchId; key: FactKey }): Promise<OpResult<Patch>>;
   /** Materializes authorized facts and compiles an immutable candidate version. */
   compileCandidate(patchId: PatchId): Promise<OpResult<BrainVersion>>;

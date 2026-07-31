@@ -279,7 +279,7 @@ export class MemoryWorkspaceStore implements ShopPatchStore {
 
   promoteCandidate(
     cmd: DeploymentCommand & { patchId: PatchId; evalRunId: EvalRunId }
-  ): Promise<OpResult<{ deployment: Deployment; preflight: PreflightReport }>> {
+  ): Promise<OpResult<PromoteResult>> {
     return this.command<PromoteResult>(READS.promoteCandidate, (t) =>
       planPromoteCandidate(t, cmd, this.plan)
     );

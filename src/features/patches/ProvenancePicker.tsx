@@ -41,6 +41,12 @@ export interface ProvenancePickerProps {
  * Where the value came from. Four options, rendered at equal weight — because
  * "I don't know yet" is a legitimate, complete answer, not an escape hatch to be
  * hidden behind a link. Choosing it opens a policy task and the bot goes on abstaining.
+ *
+ * "Equal weight" is literal: the unknown option gets the same border, the same fill
+ * and the same icon colour as the three that carry an answer. It is deliberately NOT
+ * amber, dashed or otherwise marked as the incomplete one, because a merchant reading
+ * a warning colour hears "you have not finished yet" and the product's whole reason to
+ * exist is that inventing a policy to finish a flow is the failure, not stopping.
  */
 export function ProvenancePicker({
   idPrefix,
@@ -65,7 +71,6 @@ export function ProvenancePicker({
           {ORDER.map((k) => {
             const Icon = ICONS[k];
             const active = kind === k;
-            const isUnknown = k === 'unknown';
             return (
               <label
                 key={k}
@@ -73,11 +78,8 @@ export function ProvenancePicker({
                   'flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 transition-colors',
                   'has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus',
                   active
-                    ? isUnknown
-                      ? 'border-warn-line bg-warn-soft'
-                      : 'border-accent-line bg-accent-soft'
-                    : 'border-line bg-surface hover:border-line-strong',
-                  isUnknown && !active && 'border-dashed border-warn-line/70'
+                    ? 'border-accent-line bg-accent-soft'
+                    : 'border-line bg-surface hover:border-line-strong'
                 )}
               >
                 <input
@@ -91,7 +93,7 @@ export function ProvenancePicker({
                   aria-hidden="true"
                   className={cn(
                     'mt-0.5 size-4 shrink-0',
-                    active ? (isUnknown ? 'text-warn' : 'text-accent') : 'text-ink-subtle'
+                    active ? 'text-accent' : 'text-ink-subtle'
                   )}
                 />
                 <span className="flex min-w-0 flex-col gap-0.5">
@@ -183,16 +185,17 @@ export function ProvenancePicker({
       ) : null}
 
       {kind === 'unknown' ? (
-        <div className="rounded-lg border border-warn-line bg-warn-soft/60 px-3 py-2.5">
+        <div className="rounded-lg border border-line bg-surface-2 px-3 py-2.5">
           <p className="text-[0.8125rem] leading-relaxed text-ink">
             Saving this as unknown opens a policy task against{' '}
-            <span className="font-mono text-xs">this fact key</span> and leaves the patch
-            awaiting facts. The bot keeps saying it does not know — which is the correct thing
-            for it to say.
+            <span className="font-mono text-xs">this fact key</span> and records the fact as
+            unknown. The bot keeps saying it does not know — which is the accurate answer until
+            somebody can confirm one.
           </p>
           <p className="mt-1 text-xs leading-relaxed text-ink-muted">
-            You can compile nothing from an unknown fact, and that is deliberate. A patch that
-            stops here is finished, not abandoned.
+            Compiling stays blocked while any required fact is unknown. That is the intended
+            outcome of this choice rather than an error to clear: you decided not to guess, and
+            nothing is lost — authorize a value here whenever someone can confirm it.
           </p>
         </div>
       ) : null}

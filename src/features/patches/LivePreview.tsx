@@ -42,7 +42,10 @@ export function LivePreview({ template, copy, patch, className }: LivePreviewPro
   return (
     <div className={cn('flex min-w-0 flex-col gap-3', className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={unfilled === 0 ? 'ok' : 'warn'} icon={<Eye />}>
+        {/* Neutral, not amber: the count is a description of the sentence below, not a
+            verdict on the merchant. The placeholder inside the sentence still stands out,
+            because a hole in prose the bot would say must be impossible to skim past. */}
+        <Badge variant={unfilled === 0 ? 'ok' : 'neutral'} icon={<Eye />}>
           {unfilled === 0
             ? 'Every slot is filled'
             : `${unfilled} slot${unfilled === 1 ? '' : 's'} still unfilled`}

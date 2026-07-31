@@ -51,7 +51,13 @@ export interface FactAuthorizationRowProps {
  *
  * Two outcomes are offered at the same visual weight: authorize a value with a named source,
  * or say you don't know yet and hand it to someone. Neither is styled as the failure case,
- * and nothing here nags.
+ * and nothing here nags. An unknown fact is drawn in neutral, never amber: it blocks
+ * compilation, which is the point of it, and a warning colour would misreport a deliberate,
+ * finished decision as unfinished work.
+ *
+ * Withdrawing an authorized value runs the SAME action as choosing unknown in the first
+ * place (`onUnknown`) — one path, one outcome, so a withdrawal cannot end up meaning
+ * something subtly different from an original "I don't know yet".
  */
 export function FactAuthorizationRow({
   input,
@@ -67,6 +73,7 @@ export function FactAuthorizationRow({
 }: FactAuthorizationRowProps) {
   const provided = input.status === 'provided' ? input : null;
   const [editing, setEditing] = React.useState(false);
+  const [withdrawing, setWithdrawing] = React.useState(false);
   const [draft, setDraft] = React.useState<FactDraft>(() =>
     provided ? draftFromInput(provided, accepts) : emptyFactDraft(accepts)
   );
@@ -76,6 +83,7 @@ export function FactAuthorizationRow({
 
   function openEditor(kind?: 'unknown') {
     setErrors({});
+    setWithdrawing(false);
     setDraft(
       provided
         ? { ...draftFromInput(provided, accepts), ...(kind ? { provenanceKind: kind } : {}) }
@@ -89,11 +97,19 @@ export function FactAuthorizationRow({
     setErrors({});
   }
 
+  /**
+   * The one unknown path, whether this fact never had a value or is having one withdrawn.
+   * On refusal the confirmation stays open so the reason banner is read next to the thing
+   * that caused it, rather than the row quietly snapping back as if nothing was asked.
+   */
   async function saveUnknown() {
     setSaving('unknown');
     const ok = await onUnknown(input.key);
     setSaving(null);
-    if (ok) setEditing(false);
+    if (ok) {
+      setEditing(false);
+      setWithdrawing(false);
+    }
   }
 
   async function saveValue() {
@@ -113,11 +129,15 @@ export function FactAuthorizationRow({
     if (ok) setEditing(false);
   }
 
+  // Unknown-with-a-task is a decision somebody made; unknown-without-one is simply a
+  // question nobody has reached yet. Both are neutral, but they do not say the same thing.
+  const handedOn = !provided && task !== null;
+
   return (
     <li
       className={cn(
         'flex min-w-0 flex-col gap-2.5 border-l-2 px-4 py-3.5 sm:px-5',
-        provided ? 'border-l-ok' : 'border-l-warn-line'
+        provided ? 'border-l-ok' : 'border-l-neutral-line'
       )}
     >
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
@@ -141,8 +161,11 @@ export function FactAuthorizationRow({
             ) : null}
           </p>
         </div>
-        <Badge variant={provided ? 'ok' : 'warn'} icon={provided ? <ShieldCheck /> : <HelpCircle />}>
-          {provided ? 'Authorized' : 'Unknown'}
+        <Badge
+          variant={provided ? 'ok' : 'neutral'}
+          icon={provided ? <ShieldCheck /> : handedOn ? <CircleDot /> : <HelpCircle />}
+        >
+          {provided ? 'Authorized' : handedOn ? 'Unknown — handed on' : 'Not decided yet'}
         </Badge>
       </div>
 
@@ -160,12 +183,20 @@ export function FactAuthorizationRow({
         </div>
       ) : null}
 
-      {!provided && !editing && task ? (
-        <p className="flex items-center gap-1.5 rounded-lg border border-warn-line bg-warn-soft/50 px-3 py-2 text-xs text-ink-muted">
-          <Ticket aria-hidden="true" className="size-3.5 shrink-0 text-warn" />
-          Policy task <span className="font-mono">{String(task.id)}</span> is {task.status}
-          {task.assignedTo ? ` · assigned to ${String(task.assignedTo)}` : ' · unassigned'}.
-        </p>
+      {handedOn && !editing && task ? (
+        <div className="flex flex-col gap-1 rounded-lg border border-line bg-surface-2 px-3 py-2">
+          <p className="flex items-center gap-1.5 text-xs text-ink-muted">
+            <Ticket aria-hidden="true" className="size-3.5 shrink-0 text-ink-subtle" />
+            Policy task <span className="font-mono">{String(task.id)}</span> is {task.status}
+            {task.assignedTo ? ` · assigned to ${String(task.assignedTo)}` : ' · unassigned'}.
+          </p>
+          <p className="text-[0.6875rem] leading-relaxed text-ink-subtle">
+            This fact is settled as unknown, so compiling stays blocked and the bot keeps
+            saying it does not know. That is the intended outcome, not an error: authorize a
+            value here whenever somebody can confirm one, and the patch picks up where it
+            stopped.
+          </p>
+        </div>
       ) : null}
 
       {editing ? (
@@ -228,11 +259,48 @@ export function FactAuthorizationRow({
             ) : null}
           </div>
         </div>
+      ) : withdrawing && provided ? (
+        <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2.5">
+          <p className="text-[0.8125rem] leading-relaxed text-ink">
+            Withdraw this value and record the fact as unknown?
+          </p>
+          <p className="text-xs leading-relaxed text-ink-muted">
+            A policy task opens against{' '}
+            <span className="font-mono text-[0.6875rem]">{String(input.key)}</span>, compiling
+            stays blocked, and the bot goes back to saying it does not know. That is a complete
+            outcome, not a step backwards, and it is reversible: authorize a value from this row
+            again the moment somebody can confirm one. The withdrawn value is not kept on the
+            patch, so copy it down first if you expect to re-enter it.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              leadingIcon={<CircleDot />}
+              loading={saving === 'unknown'}
+              disabled={busy || !canAttest}
+              onClick={saveUnknown}
+            >
+              Withdraw and open a policy task
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy || saving !== null}
+              onClick={() => setWithdrawing(false)}
+            >
+              Keep this value
+            </Button>
+          </div>
+        </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
+          {/* Both outcomes, side by side, same size and the same variant: a first-time
+              merchant must not be able to read which one the product is hoping for. The
+              primary-coloured button on this screen belongs to compiling, not to answering. */}
           <Button
             size="sm"
-            variant={provided ? 'secondary' : 'primary'}
+            variant="secondary"
             leadingIcon={provided ? <Pencil /> : <ShieldCheck />}
             disabled={busy || !canAttest}
             onClick={() => openEditor()}
@@ -245,7 +313,7 @@ export function FactAuthorizationRow({
             leadingIcon={<CircleDot />}
             loading={saving === 'unknown'}
             disabled={busy || !canAttest}
-            onClick={provided ? () => openEditor('unknown') : saveUnknown}
+            onClick={provided ? () => setWithdrawing(true) : saveUnknown}
           >
             {provided ? 'Withdraw — I don’t know yet' : 'I don’t know yet — assign this'}
           </Button>
